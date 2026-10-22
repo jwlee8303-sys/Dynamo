@@ -1,0 +1,43 @@
+# Visual Studio / Rider / user settings
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.sln.iml
+
+# .NET build and publish output (all projects)
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+artifacts/
+publish/
+*.pdb
+*.cache
+
+# Test and coverage results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage/
+
+# Local credentials and environment settings
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.publishsettings
+*.pubxml.user
+
+# Temporary files and local tools
+*.log
+*.tmp
+*.bak
+~$*
+.tools/
+Thumbs.db
+.DS_Store
