@@ -41,3 +41,11 @@ coverage/
 .tools/
 Thumbs.db
 .DS_Store
+
+# User SQLite databases and sidecar files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3

@@ -1,0 +1,199 @@
+using System.Data;
+using System.IO;
+using System.Security.Cryptography;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using Dynamo;
+
+static class EntryChecks
+{
+    static int count;
+    static void Assert(bool condition, string message) { count++; if (!condition) throw new Exception(message); }
+    static void Fails(Action action, string message) { try { action(); } catch { count++; return; } throw new Exception(message); }
+    static object? Sql(DatabaseManager db, string text) => db.Execute(c => { using var cmd = c.CreateCommand(); cmd.CommandText = text; return cmd.ExecuteScalar(); });
+    static long[] Ids(DataTable table) => table.Rows.Cast<DataRow>().Select(r => (long)r["_id"]).ToArray();
+    static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+
+    public static void Run()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "DynamoEntryChecks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "settings.json")));
+            db.ChangeFolder(Path.Combine(root, "data"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+            var repo = new DiaryRepository(db); var writer = new DiaryViewModel(repo); writer.Reload();
+            writer.SaveFields([
+                new(-1, "시험일", FieldKind.Date, 0, true, false, ""), new(-2, "일자", FieldKind.Date, 1, true, false, ""),
+                new(-3, "내용", FieldKind.Text, 2, true, true, "기본"), new(-4, "값", FieldKind.Number, 3, true, false, "1.5"),
+                new(-5, "보존 항목", FieldKind.Text, 4, true, false, "보존 기본값")]);
+            var fields = writer.Fields; long dayId = fields[1].Id, hiddenId = fields[4].Id;
+            string[] dates = ["2026-10-10", "2026-10-01", "", "2026-10-08", "2026-10-10", "2026-10-09", "2026-10-07", "2026-10-10", ""];
+            writer.Paste(DiaryClipboard.Write(dates.Select((date, i) => new[] { "2026-01-01", date, "기록 " + (i + 1), (i + 1).ToString(), "보존 " + (i + 1) })), [], 0, true); writer.Save();
+            writer.SaveFields(writer.Fields.Select(f => f.Id == hiddenId ? f with { IsActive = false } : f).ToList());
+            Sql(db, "CREATE TABLE TestRecords(Id INTEGER PRIMARY KEY, Memo TEXT); INSERT INTO TestRecords VALUES(42,'원본 유지');");
+            string beforeHash = Hash(db.CurrentPath!);
+            var recent = repo.LoadEntry(new());
+            Assert(recent.Request.DateFieldId == dayId, "일자 is preferred over another date field");
+            Assert(Ids(recent.Snapshot.Table).SequenceEqual(new long[] { 4, 6, 1, 5, 8 }), "Latest five selected by date/ID descending then displayed ascending");
+            Assert((long)recent.Snapshot.Table.Rows[^1]["_id"] == 8, "Newest tie has highest ID and appears last");
+            var period = repo.LoadEntry(new(dayId, new(2026, 10, 7), new(2026, 10, 10)));
+            Assert(Ids(period.Snapshot.Table).SequenceEqual(new long[] { 7, 4, 6, 1, 5, 8 }), "Inclusive period returns all six matching rows");
+            Assert(repo.LoadEntry(new(dayId, new(2030, 1, 1), new(2030, 1, 2))).Snapshot.Table.Rows.Count == 0, "Empty period succeeds");
+            Assert(repo.LoadEntry(new(fields[0].Id, new(2026, 1, 1), new(2026, 1, 1))).Snapshot.Table.Rows.Count == 9, "Multiple date criteria independent");
+            Fails(() => repo.LoadEntry(new(dayId, new(2026, 10, 10), new(2026, 10, 1))), "Reversed period rejected");
+            Assert(Hash(db.CurrentPath!) == beforeHash, "Entry reads do not change schema or DB bytes");
+
+            var model = new DiaryViewModel(repo, sessionVisibilityOnly: true); model.Reload();
+            Assert(model.ActiveFields.Count == 5 && model.Fields.Single(f => f.Id == hiddenId).IsActive, "New session displays previously DB-inactive field");
+            Assert(Convert.ToInt64(Sql(db, $"SELECT IsActive FROM FieldDefinitions WHERE Id={hiddenId}")) == 0, "DB inactive flag remains unchanged");
+            model.SaveFields(model.Fields.Select(f => f.Id == hiddenId ? f with { IsActive = false } : f).ToList());
+            Assert(model.ActiveFields.Count == 4 && Hash(db.CurrentPath!) == beforeHash, "Session-only hide does not write to DB");
+            model.Reload(); Assert(model.ActiveFields.Count == 4, "Hidden column remains hidden on reload");
+            model.ApplyEntrySnapshot(repo.LoadEntry(new(dayId, new(2026, 10, 1), new(2026, 10, 31))));
+            Assert(model.ActiveFields.Count == 4, "Hidden column remains hidden during period search");
+            var restarted = new DiaryViewModel(repo, sessionVisibilityOnly: true); restarted.Reload();
+            Assert(restarted.ActiveFields.Count == 5, "New session resets visibility");
+            Assert(repo.Query(dayId, new(2026, 10, 1), new(2026, 10, 31)).Fields.Count == 4, "Lookup tab still respects stored inactive flag");
+            Assert(repo.Load().Table.Rows.Count == 9, "Common load still returns all rows");
+
+            // A partial working set must never imply deletion of records not displayed.
+            restarted.Table.Rows[0][fields[2].ColumnName] = "부분 수정"; restarted.Save();
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 9, "Saving five-row working set preserves all records");
+            Assert(repo.LoadEntry(new()).Snapshot.Table.Rows[0][fields[2].ColumnName].ToString() == "부분 수정", "Edited loaded row persists");
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM RecordChangeHistory")) == 0, "Authoring edit does not add lookup history");
+            restarted.Reload();
+            var newRow = restarted.AddRow(); newRow[fields[1].ColumnName] = "2026-10-10"; newRow[fields[2].ColumnName] = "추가 행";
+            restarted.Save(); Assert(!newRow.IsNull("_id") && Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 10, "New row gets ID without duplicating existing rows");
+            restarted.Reload(); string copied = restarted.CopyRows([restarted.Table.Rows[^1]]);
+            restarted.Paste(copied, [], 0, true); restarted.Save();
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 11, "Copy/paste append saves new record");
+            restarted.Reload(); int beforeCount = restarted.Table.Rows.Count;
+            restarted.DeleteRows([restarted.Table.Rows[0]]); restarted.Table.Rows[0][fields[2].ColumnName] = "";
+            Fails(restarted.Save, "Validation blocks a mixed delete/update batch");
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 11, "Failed partial save preserves all DB records");
+            restarted.Reload();
+            var savedId = (long)restarted.Table.Rows[0]["_id"]; restarted.DeleteRows([restarted.Table.Rows[0]]); restarted.Save();
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 10 && Convert.ToInt64(Sql(db, $"SELECT count(*) FROM DiaryRecords WHERE Id={savedId}")) == 0, "Explicit selected row deletion persists alone");
+            Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords WHERE Id IN (2,3,7,9)")) == 4, "Undisplayed rows remain intact");
+            Assert(repo.LoadLegacyRecords().Rows[0]["Memo"].ToString() == "원본 유지", "Legacy TestRecords data remains intact");
+            SmallDatabaseChecks(root);
+            UiChecks(db, fields, root);
+            Console.WriteLine($"PASS: {count} entry checks (recent five, period SQL, session visibility, partial save, Delete, async loading and scrolling).");
+        }
+        finally
+        {
+            if (Path.GetDirectoryName(root) == Path.TrimEndingDirectorySeparator(Path.GetTempPath()) && Path.GetFileName(root).StartsWith("DynamoEntryChecks-")) Directory.Delete(root, true);
+        }
+    }
+
+    static void SmallDatabaseChecks(string root)
+    {
+        var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "small-settings.json")));
+        db.ChangeFolder(Path.Combine(root, "small"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var repo = new DiaryRepository(db); var writer = new DiaryViewModel(repo); writer.Reload();
+        writer.SaveFields([new(-1, "日付", FieldKind.Date, 0, true, false, ""), new(-2, "文字", FieldKind.Text, 1, true, false, "")]);
+        writer.Paste("\t空欄\r\n2026-10-10\t新規\r\n2026-10-01\t過去", [], 0, true); writer.Save();
+        Assert(Ids(repo.LoadEntry(new()).Snapshot.Table).SequenceEqual(new long[] { 1, 3, 2 }), "Fewer than five rows show blank dates first and newest last");
+        var noDate = new DiaryViewModel(repo); noDate.Reload();
+        // Invalid metadata is excluded, not resurrected or rewritten by the authoring reader.
+        Sql(db, "PRAGMA ignore_check_constraints=ON; UPDATE FieldDefinitions SET DataType='Invalid' WHERE Id=1; PRAGMA ignore_check_constraints=OFF;");
+        var snapshot = repo.LoadEntry(new());
+        Assert(snapshot.Snapshot.Fields.Count == 1 && snapshot.Request.DateFieldId is null, "Invalid field type is not restored");
+        Assert(Ids(snapshot.Snapshot.Table).SequenceEqual(new long[] { 1, 2, 3 }), "No valid date field falls back to ascending recent IDs");
+        Assert(Equals(Sql(db, "SELECT DataType FROM FieldDefinitions WHERE Id=1"), "Invalid"), "Invalid metadata is not silently repaired");
+    }
+
+    static void UiChecks(DatabaseManager db, List<FieldDefinition> fields, string root)
+    {
+        using var view = new DiaryView(); view.AttachDatabase(db);
+        var tabs = new TabControl(); var entryTab = new TabItem { Header = "시험일지 작성", Content = view }; tabs.Items.Add(entryTab); tabs.Items.Add(new TabItem { Header = "Other", Content = new TextBlock { Text = "Other" } });
+        var window = new Window { Content = tabs, Width = 900, Height = 650, ShowInTaskbar = false };
+        try
+        {
+            window.Show(); EntryUiWait.Wait(view.LoadingTask); window.UpdateLayout();
+            var model = view.Model!; var grid = (DataGrid)view.FindName("DiaryGrid");
+            Assert(!Children<TextBlock>(view).Any(t => t.Text == "시험일지 작성"), "Body title removed, tab header retained");
+            Assert(Equals(entryTab.Header, "시험일지 작성") && view.FindName("FilterField") is null, "Tab name unchanged and legacy filter UI removed");
+            Assert(!Children<Button>(view).Any(b => Equals(b.Content, "기존 TestRecords 보기")), "Legacy view button removed");
+            Assert(grid.Items.Count == 5 && ((ComboBox)view.FindName("EntryDateField")).SelectedItem is FieldDefinition selected && selected.Name == "일자", "Initial five rows and preferred date field");
+            var start = (DatePicker)view.FindName("EntryStartDate"); var end = (DatePicker)view.FindName("EntryEndDate");
+            start.SelectedDate = new(2026, 10, 1); end.SelectedDate = new(2026, 10, 31);
+            Button(view, "날짜 조회").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); EntryUiWait.Wait(view.LoadingTask);
+            Assert(grid.Items.Count > 5 && model.EntryRequest.Start.HasValue, "Date search button returns unlimited matching rows");
+            Button(view, "초기화").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); EntryUiWait.Wait(view.LoadingTask);
+            Assert(grid.Items.Count == 5 && model.EntryRequest.Start is null, "Reset restores recent five");
+            start.SelectedDate = new(2030, 1, 1); end.SelectedDate = new(2030, 1, 2);
+            Button(view, "날짜 조회").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); EntryUiWait.Wait(view.LoadingTask);
+            Assert(grid.Items.Count == 0 && model.Status.Contains("없습니다"), "Empty period displays notice without scroll errors");
+            Button(view, "초기화").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); EntryUiWait.Wait(view.LoadingTask);
+
+            int prompts = 0; view.DeleteConfirmation = (_, _) => { prompts++; return true; };
+            grid.UnselectAll(); grid.UnselectAllCells();
+            var row = (DataRowView)grid.Items[0]; var textColumn = grid.Columns[3];
+            grid.SelectedCells.Add(new DataGridCellInfo(row, textColumn));
+            Assert(view.ProcessDeleteKey(grid) && grid.Items.Count == 5 && prompts == 0, "Cell-only Delete never deletes rows");
+            EntryUiWait.Wait(view.RefreshAsync());
+            row = (DataRowView)grid.Items[0]; grid.CurrentCell = new DataGridCellInfo(row, textColumn = grid.Columns[3]); grid.Focus();
+            Assert(grid.BeginEdit(), "Begin authoring text edit"); window.UpdateLayout();
+            var editor = (TextBox)textColumn.GetCellContent(row); editor.Text = "ABCDE"; editor.Select(1, 1);
+            Assert(!view.ProcessDeleteKey(editor), "Editing textbox keeps native Delete handling");
+            EditingCommands.Delete.Execute(null, editor);
+            Assert(editor.Text == "ACDE" && grid.Items.Count == 5, "Native text deletion changes characters only");
+            grid.CancelEdit(DataGridEditingUnit.Cell); grid.CancelEdit(DataGridEditingUnit.Row); EntryUiWait.Wait(view.RefreshAsync());
+
+            var savedRows = model.Rows.Cast<DataRowView>().Take(2).ToList(); var draft = model.AddRow(); var draftView = model.Rows.Cast<DataRowView>().Single(v => v.Row == draft);
+            grid.UnselectAllCells(); grid.UnselectAll(); foreach (var item in savedRows.Append(draftView)) grid.SelectedItems.Add(item);
+            window.UpdateLayout();
+            var header = Children<DataGridRowHeader>((DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(savedRows[0])).First();
+            header.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            // The synthetic click has no physical Ctrl modifier; build the equivalent extended selection explicitly.
+            grid.UnselectAllCells(); grid.UnselectAll(); foreach (var item in savedRows.Append(draftView)) grid.SelectedItems.Add(item);
+            int savedConfirmed = 0, unsavedConfirmed = 0;
+            view.DeleteConfirmation = (saved, unsaved) => { prompts++; savedConfirmed = saved; unsavedConfirmed = unsaved; return false; };
+            int before = grid.Items.Count; view.ProcessDeleteKey(grid);
+            Assert(savedConfirmed == 2 && unsavedConfirmed == 1 && grid.Items.Count == before, $"Row-header Delete confirms saved/new counts and cancellation preserves rows (saved={savedConfirmed},new={unsavedConfirmed},selected={grid.SelectedItems.Count})");
+            int afterCancel = prompts; view.ProcessDeleteKey(grid, isRepeat: true);
+            Assert(prompts == afterCancel, "Repeated Delete key does not repeat confirmation");
+            view.DeleteConfirmation = (_, _) => { prompts++; return true; };
+            long storedBefore = Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords"));
+            view.ProcessDeleteKey(grid);
+            Assert(grid.Items.Count == before - 3 && Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == storedBefore, "Confirmed Delete removes saved/new drafts without immediate DB writes");
+            model.Save(); Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == storedBefore - 2, "Save deletes only the two persisted selected records");
+            EntryUiWait.Wait(view.RefreshAsync());
+            grid.UnselectAllCells(); grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[0], grid.Columns[3]));
+            int buttonPrompts = prompts; Button(view, "행 삭제").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Assert(prompts == buttonPrompts + 1, "Delete button uses the same confirmation callback");
+            EntryUiWait.Wait(view.RefreshAsync()); // Discard the test's unsaved deletion reservation.
+
+            var writer = new DiaryViewModel(new DiaryRepository(db)); writer.Reload();
+            writer.Paste(DiaryClipboard.Write(Enumerable.Range(0, 400).Select(i => new[] { "2026-01-01", "2026-10-10", "대량 " + i, "1.5" })), [], 0, true); writer.Save();
+            var load = view.RefreshAsync(request: new(fields[1].Id, new(2026, 10, 1), new(2026, 10, 31)));
+            Assert(view.IsLoading && !load.IsCompleted, "Period loading yields instead of blocking UI");
+            bool dispatcherRan = false; window.Dispatcher.BeginInvoke(new Action(() => dispatcherRan = true));
+            EntryUiWait.Wait(load); window.UpdateLayout(); EntryUiWait.Pump();
+            var scroll = Children<ScrollViewer>(grid).First();
+            Assert(dispatcherRan && grid.Items.Count > 400, "UI dispatcher stays responsive during large period search");
+            Assert(scroll.VerticalOffset > 0 && grid.ItemContainerGenerator.ContainerFromIndex(grid.Items.Count - 1) is not null, "Auto-scroll realizes the final row after search");
+            Assert(grid.EnableRowVirtualization && grid.ItemContainerGenerator.ContainerFromIndex(0) is null, "Large results remain virtualized");
+            scroll.ScrollToTop(); EntryUiWait.Pump(); window.UpdateLayout(); EntryUiWait.Pump();
+            Assert(scroll.VerticalOffset == 0, "Manual scrolling is not repeatedly overridden");
+            tabs.SelectedIndex = 1; EntryUiWait.Pump(); tabs.SelectedIndex = 0; EntryUiWait.Pump(); window.UpdateLayout(); EntryUiWait.Pump();
+            Assert(scroll.VerticalOffset > 0, "Reactivating authoring tab scrolls to final row once");
+        }
+        finally { window.Close(); }
+    }
+    static Button Button(DependencyObject root, string content) => Children<Button>(root).First(b => Equals(b.Content, content));
+    static IEnumerable<T> Children<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i); if (child is T match) yield return match;
+            foreach (var descendant in Children<T>(child)) yield return descendant;
+        }
+    }
+}

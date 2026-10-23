@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Reflection;
 
 namespace Dynamo;
 
@@ -22,17 +23,28 @@ public partial class MainWindow : Window
     string[] dependencies = [];
     bool phase;
     bool ready;
-    static SolidColorBrush Brush(string color) => new((Color)ColorConverter.ConvertFromString(color));
-    public MainWindow()
+    static SolidColorBrush Brush(string key) => UiTheme.Brush(key);
+    public MainWindow() : this(true) { }
+    public MainWindow(bool initializeDatabase)
     {
         InitializeComponent();
+        var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
+        ApplicationVersionLabel.Text = $"DynaMate v{version}";
         BuildDynamo();
         BuildConversions();
+        DiaryEditor.AttachDatabase(App.Database);
+        if (initializeDatabase) DiaryQuery.AttachDatabase(App.Database, App.Settings);
+        InitializeQueryNavigation();
         ready = true;
         pulse.Tick += (_, _) => Highlight();
         SizeChanged += (_, _) => WindowSize.Text = $"{ActualWidth:0} × {ActualHeight:0} px";
         PreviewMouseDown += (_, e) => { if (e.OriginalSource is DependencyObject d) { while (d != null) { if (d is FrameworkElement f && f.Tag is string s && keys.Contains(s)) return; d = VisualTreeHelper.GetParent(d); } ClearGuide(); } };
         Closed += (_, _) => pulse.Stop();
+        Closed += (_, _) => DiaryEditor.Dispose();
+        Closed += (_, _) => DiaryQuery.Dispose();
+        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave()) e.Cancel = true; };
+        if (initializeDatabase) Loaded += InitializeDatabase;
     }
     static void Add(Grid grid, UIElement item, int row, int col)
     {
@@ -57,7 +69,7 @@ public partial class MainWindow : Window
             input.TextChanged += (_, _) => ClearResults(); input.KeyDown += (_, e) => { if (e.Key == Key.Enter) Calculate(); }; inputs[k] = input;
             var unit = new ComboBox { ItemsSource = Calculator.Units[k].Keys, SelectedItem = defaults[i] }; units[k] = unit;
             unit.SelectionChanged += (_, _) => { if (ready) Calculate(); };
-            var result = new TextBlock { Text = "—", Padding = new Thickness(9), Background = Brush("#EEE7F6"), Foreground = Brush("#61358F"), FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, Cursor = Cursors.Hand, Tag = k, ToolTip = k == "speed" ? "RPM은 지름 120인치(3.048 m) 드럼 기준입니다." : "클릭하면 수식을 표시합니다." };
+            var result = new TextBlock { Text = "—", Padding = new Thickness(9), Background = Brush("ResultBrush"), Foreground = Brush("ResultTextBrush"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right, Cursor = Cursors.Hand, Tag = k, ToolTip = k == "speed" ? "RPM은 지름 120인치(3.048 m) 드럼 기준입니다." : "클릭하면 수식을 표시합니다." };
             result.MouseLeftButtonDown += (_, _) => ToggleGuide(k); results[k] = result;
             var p = new NumericUpDown { Minimum = 0, Maximum = 4, Value = decimals[i] }; places[k] = p;
             System.Windows.Automation.AutomationProperties.SetName(p, $"{names[i]} 소수점 자릿수");
@@ -96,11 +108,11 @@ public partial class MainWindow : Window
             var grid = new Grid();
             foreach (var width in new[] { new GridLength(1, GridUnitType.Star), new GridLength(115), new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(115) }) grid.ColumnDefinitions.Add(new() { Width = width });
             for (int n = 0; n < 3; n++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.Bold, Foreground = Brush("#61358F") }; Add(grid, heading, 0, 0); Grid.SetColumnSpan(heading, 5);
+            var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("TextBrush") }; Add(grid, heading, 0, 0); Grid.SetColumnSpan(heading, 5);
             int row = 1;
             foreach (var pair in Calculator.Defaults[category])
             {
-                var input = new TextBox(); var output = new TextBox { IsReadOnly = true, Background = Brush("#EEE7F6"), FontWeight = FontWeights.Bold };
+                var input = new TextBox { TextAlignment = TextAlignment.Right }; var output = new TextBox { IsReadOnly = true, Background = Brush("ResultBrush"), Foreground = Brush("ResultTextBrush"), FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Right };
                 var source = new ComboBox { ItemsSource = Calculator.Conversions[category].Keys, SelectedItem = pair[0] };
                 var target = new ComboBox { ItemsSource = Calculator.Conversions[category].Keys, SelectedItem = pair[1] };
                 void Update()
@@ -113,7 +125,7 @@ public partial class MainWindow : Window
                 input.TextChanged += (_, _) => Update(); source.SelectionChanged += (_, _) => Update(); target.SelectionChanged += (_, _) => Update(); conversionUpdates.Add(Update);
                 Add(grid, input, row, 0); Add(grid, source, row, 1); Add(grid, new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center }, row, 2); Add(grid, output, row, 3); Add(grid, target, row++, 4);
             }
-            ConversionCards.Children.Add(new Border { Child = grid, Background = Brush("#FAF8FD"), BorderBrush = Brush("#E3DAEF"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 2), Margin = new Thickness(0, 0, 0, 12) });
+            ConversionCards.Children.Add(new Border { Child = grid, Background = Brush("SurfaceBrush"), BorderBrush = Brush("LineBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 2), Margin = new Thickness(0, 0, 0, 12) });
         }
     }
     record Route(string[] Dependencies, string Formula);
@@ -136,6 +148,6 @@ public partial class MainWindow : Window
         GuideText.Text = $"{names[Array.IndexOf(keys, key)]} 계산: {route.Formula}\n필요한 항목: {string.Join(" · ", dependencies.Select(k => names[Array.IndexOf(keys, k)]))}\n수식 기준 단위: KE[J], m[kg], v[m/s], s·r[m], a[m/s²], T[N·m]. 선택 단위는 자동 환산합니다.";
         Guide.Visibility = Visibility.Visible; Highlight(); pulse.Start();
     }
-    void Highlight() { phase = !phase; foreach (var k in dependencies) { var b = Brush(phase ? "#D7ECFF" : "#F0F8FF"); labels[k].Background = b; inputs[k].Background = b; units[k].Background = b; results[k].Background = b; } }
-    void ClearGuide() { pulse.Stop(); foreach (var k in dependencies) { labels[k].Background = Brushes.Transparent; inputs[k].Background = Brushes.White; units[k].ClearValue(Control.BackgroundProperty); results[k].Background = Brush("#EEE7F6"); } guideTarget = null; dependencies = []; phase = false; Guide.Visibility = Visibility.Collapsed; }
+    void Highlight() { phase = !phase; foreach (var k in dependencies) { var b = Brush(phase ? "SelectionBrush" : "ResultBrush"); labels[k].Background = b; inputs[k].Background = b; units[k].Background = b; results[k].Background = b; } }
+    void ClearGuide() { pulse.Stop(); foreach (var k in dependencies) { labels[k].Background = Brushes.Transparent; inputs[k].Background = Brush("SurfaceBrush"); units[k].ClearValue(Control.BackgroundProperty); results[k].Background = Brush("ResultBrush"); } guideTarget = null; dependencies = []; phase = false; Guide.Visibility = Visibility.Collapsed; }
 }

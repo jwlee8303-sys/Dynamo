@@ -1,0 +1,29 @@
+<UserControl x:Class="Dynamo.DiaryView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" FontWeight="Normal" Foreground="{DynamicResource TextBrush}">
+ <Grid Margin="16">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel>
+   <WrapPanel x:Name="DiaryActions" IsEnabled="False">
+    <Button Content="항목 관리" Click="ManageFields" Padding="12,8" Margin="0,0,6,6"/>
+    <Button Content="행 추가" Click="AddRow" Padding="12,8" Margin="0,0,6,6"/>
+    <Button Content="행 삭제" Click="DeleteRows" Style="{DynamicResource DangerButtonStyle}" Padding="12,8" Margin="0,0,6,6"/>
+    <Button Content="행 복사" Click="CopyRows" Padding="12,8" Margin="0,0,6,6"/>
+    <Button Content="붙여넣기" Click="PasteNewRows" Padding="12,8" Margin="0,0,6,6"/>
+    <Button Content="저장" Click="SaveRows" Style="{DynamicResource PrimaryButtonStyle}" Padding="18,8" Margin="0,0,6,6"/>
+    <Button Click="ReloadRows" Width="38" Padding="9" Margin="0,0,6,6" ToolTip="새로고침" AutomationProperties.Name="시험일지 새로고침">
+     <Path Width="18" Height="18" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 16 7 A 6.5 6.5 0 1 0 16 12 M 16 2 L 16 7 L 11 7"/>
+    </Button>
+   </WrapPanel>
+  </StackPanel>
+  <StackPanel Grid.Row="1" Margin="0,4,0,2">
+   <WrapPanel x:Name="DateActions">
+    <ComboBox x:Name="EntryDateField" ItemsSource="{Binding DateFields}" DisplayMemberPath="Name" Width="150" Margin="0,0,6,8" ToolTip="기준 날짜 항목" AutomationProperties.Name="작성 탭 기준 날짜 항목"/>
+    <DatePicker x:Name="EntryStartDate" Width="140" Margin="0,0,6,8" DateValidationError="DateError" ToolTip="시작일" AutomationProperties.Name="작성 탭 시작일"/>
+    <DatePicker x:Name="EntryEndDate" Width="140" Margin="0,0,6,8" DateValidationError="DateError" ToolTip="종료일" AutomationProperties.Name="작성 탭 종료일"/>
+    <Button Content="날짜 조회" Click="SearchDates" VerticalAlignment="Bottom" Padding="12,6" Margin="0,0,6,8"/>
+    <Button Content="초기화" Click="ResetDates" VerticalAlignment="Bottom" Padding="12,6" Margin="0,0,6,8"/>
+   </WrapPanel>
+  </StackPanel>
+  <DataGrid x:Name="DiaryGrid" Grid.Row="2" ItemsSource="{Binding Rows}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="False" SelectionMode="Extended" SelectionUnit="CellOrRowHeader" ClipboardCopyMode="None" PreviewKeyDown="GridKeyDown" PreviewMouseLeftButtonDown="GridSelectionStarting" BeginningEdit="GridBeginningEdit" CellEditEnding="GridCellEditEnding" RowHeaderWidth="24" MinHeight="80"/>
+  <TextBlock Grid.Row="3" Text="{Binding Status}" Margin="0,10,0,0" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+ </Grid>
+</UserControl>

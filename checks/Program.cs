@@ -8,8 +8,41 @@ static class Checks
     static int count;
     static void Equal(double actual, double expected) { count++; if (!double.IsFinite(actual) || Math.Abs(actual - expected) > 1e-9 * Math.Max(1, Math.Abs(expected))) throw new Exception($"{actual} != {expected}"); }
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        try { Run(args); }
+        catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+    }
+    static void Run(string[] args)
+    {
+        if (args.Length == 2 && args[0] == "--inspect-field-storage") { FieldDeletionChecks.Inspect(args[1]); return; }
+        if (args.Length == 4 && args[0] == "--field-deletion-restart") { FieldDeletionChecks.Restart(args[1],long.Parse(args[2]),long.Parse(args[3])); return; }
+        if (args.Length == 2 && args[0] == "--validation-restart-check") { ValidationChecks.CheckRestart(args[1]); return; }
+        if (args.Length == 2 && args[0] == "--install-validation-schema") { ValidationChecks.MigrateFile(args[1], false); return; }
+        if (args.Length == 2 && args[0] == "--install-validation-schema-remove-approved-history-protection") { ValidationChecks.MigrateFile(args[1], true); return; }
+        if (args.Length == 2 && args[0] == "--inspect-random-diary-target") { RandomDiaryData.Inspect(args[1]); return; }
+        if (args.Length == 2 && args[0] == "--seed-random-diary-target") { RandomDiaryData.Seed(args[1]); return; }
+        if (args.Length == 2 && args[0] == "--create-sample-db")
+        {
+            SampleDatabase.Create(args[1]);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--database-restart-check")
+        {
+            DatabaseChecks.CheckRestart(args[1], args[2]);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--diary-restart-check")
+        {
+            DiaryChecks.CheckRestart(args[1]);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--query-restart-check")
+        {
+            QueryChecks.CheckRestart(args[1], args[2]);
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--preview-dir") DiaryChecks.PreviewDirectory = args[1];
         var reference = new Dictionary<string, double> { ["energy"] = 50000, ["speed"] = 10, ["mass"] = 1000, ["distance"] = 25, ["deceleration"] = 2, ["radius"] = .5, ["torque"] = 1000 };
         string[][] groups = [["energy", "speed", "mass"], ["distance", "deceleration"], ["mass", "deceleration", "radius", "torque"]];
         for (int g = 0; g < 3; g++) foreach (var target in groups[g]) foreach (var key in reference.Keys) foreach (var unit in Calculator.Units[key].Keys)
@@ -29,7 +62,12 @@ static class Checks
         Equal(Calculator.Convert("pressure", 1, "MPa", "psi"), 145.03773773021683);
         try { Calculator.Convert("temperature", -274, "°C", "K"); throw new Exception("Absolute zero accepted"); } catch (ArgumentException) { count++; }
         if (Calculator.Format(1.005, 2) != "1.01" || Calculator.Format(-1.005, 2) != "-1.01") throw new Exception("Rounding");
-        var app = new Application();
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Dynamo;component/Themes/DynaMate.xaml", UriKind.Relative) });
+        if (args.Length > 0 && args[0] == "--query-search-checks") { QuerySearchChecks.Run(); return; }
+        if (args.Length > 0 && args[0] == "--grid-sizing-checks") { GridSizingChecks.Run(); return; }
+        if (args.Length > 0 && args[0] == "--column-header-checks") { ColumnHeaderChecks.Run(); return; }
+        if (args.Length > 0 && args[0] == "--field-deletion-checks") { FieldDeletionChecks.Run(); return; }
         var spinner = new NumericUpDown { Minimum = 0, Maximum = 4 };
         var up = (Button)spinner.FindName("UpButton");
         var down = (Button)spinner.FindName("DownButton");
@@ -42,7 +80,27 @@ static class Checks
         if (down.IsEnabled) throw new Exception("Lower bound button enabled");
         spinner.Value = 99; Equal(spinner.Value, 4);
         spinner.Value = -1; Equal(spinner.Value, 0);
-        var window = new MainWindow(); window.Show(); window.UpdateLayout();
+        DatabaseChecks.Run();
+        DiaryChecks.Run();
+        EntryChecks.Run();
+        QueryChecks.Run();
+        QuerySearchChecks.Run();
+        GridSizingChecks.Run();
+        ColumnHeaderChecks.Run();
+        FieldDeletionChecks.Run();
+        ValidationChecks.Run();
+        FieldManagerChecks.Run();
+        var window = new MainWindow(false); window.Show(); window.UpdateLayout();
+        var appAssembly = typeof(MainWindow).Assembly;
+        var informationalVersion = appAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        if (!Version.TryParse(informationalVersion, out var parsedVersion) || parsedVersion.Build < 0 || parsedVersion.Revision >= 0)
+            throw new Exception("Application version must have Major.Minor.Patch components");
+        var versionLabel = (TextBlock)window.FindName("ApplicationVersionLabel");
+        if (versionLabel.Text != $"DynaMate v{informationalVersion}") throw new Exception("Status bar does not show assembly version");
+        var executableInfo = System.Diagnostics.FileVersionInfo.GetVersionInfo(System.IO.Path.ChangeExtension(appAssembly.Location, ".exe"));
+        if (executableInfo.FileVersion != informationalVersion + ".0" || executableInfo.ProductVersion != informationalVersion)
+            throw new Exception("EXE file version or product version does not match assembly metadata");
+        Console.WriteLine($"PASS: status bar '{versionLabel.Text}', EXE FileVersion={executableInfo.FileVersion}, ProductVersion={executableInfo.ProductVersion}.");
         var field = typeof(MainWindow).GetField("inputs", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var input = (Dictionary<string, TextBox>)field.GetValue(window)!;
         input["speed"].Text = "32.80839895013123"; input["mass"].Text = "2204.622621848776"; input["distance"].Text = "82.02099737532808"; input["radius"].Text = "19.68503937007874";
