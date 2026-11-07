@@ -16,7 +16,7 @@ public sealed partial class DatabaseManager
     public event EventHandler? DatabaseChanged;
     public DatabaseManager(DatabaseSettings settings) => this.settings = settings;
 
-    static SqliteConnection Open(string path, SqliteOpenMode mode)
+    internal static SqliteConnection Open(string path, SqliteOpenMode mode)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -73,6 +73,34 @@ public sealed partial class DatabaseManager
 
     public bool ChangeFolder(string folder, DatabaseChangeMode mode, Func<string, bool> confirmFolder, Func<string, bool> confirmDatabase)
     {
+        bool changed = ChangeFolderCore(folder, mode, confirmFolder, confirmDatabase);
+        if (changed) DatabaseChanged?.Invoke(this, EventArgs.Empty);
+        return changed;
+    }
+
+    // 백업·무결성 검사를 백그라운드에서 실행한다. confirm 콜백은 백그라운드 스레드에서 호출되므로
+    // UI 대화상자는 호출자가 Dispatcher로 전달해야 하며, DatabaseChanged는 호출한 UI 스레드에서 발생한다.
+    public async Task<bool> ChangeFolderAsync(string folder, DatabaseChangeMode mode, Func<string, bool> confirmFolder, Func<string, bool> confirmDatabase)
+    {
+        bool changed = await Task.Run(() => ChangeFolderCore(folder, mode, confirmFolder, confirmDatabase));
+        if (changed) DatabaseChanged?.Invoke(this, EventArgs.Empty);
+        return changed;
+    }
+
+    static void CopyPhotos(string source, string destination)
+    {
+        if (!Directory.Exists(source)) return;
+        if (string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(source)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)), StringComparison.OrdinalIgnoreCase)) return;
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.GetFiles(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(file));
+            if (!File.Exists(target)) File.Copy(file, target, false);
+        }
+    }
+
+    bool ChangeFolderCore(string folder, DatabaseChangeMode mode, Func<string, bool> confirmFolder, Func<string, bool> confirmDatabase)
+    {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         folder = DatabaseSettings.NormalizeFolder(folder);
         var target = Path.Combine(folder, "TestDiary.db");
@@ -120,6 +148,9 @@ public sealed partial class DatabaseManager
                         }
                     }
                     Validate(temporary);
+                    // 이미지(photo 폴더)도 DB와 함께 옮겨야 장비이력의 첨부가 새 폴더에서도 보인다. 기존 파일은 덮어쓰지 않는다.
+                    if (mode == DatabaseChangeMode.CopyCurrent)
+                        CopyPhotos(Path.Combine(Path.GetDirectoryName(CurrentPath!)!, "photo"), Path.Combine(folder, "photo"));
                     File.Move(temporary, target, false);
                     temporary = null;
                 }
@@ -140,7 +171,6 @@ public sealed partial class DatabaseManager
                 if (temporary is not null && File.Exists(temporary)) File.Delete(temporary);
             }
         }
-        DatabaseChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 }

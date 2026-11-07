@@ -168,26 +168,41 @@ public sealed class FieldManagerWindow : Window
     }
     bool ConfirmDelete(string warning) => DeletionConfirmation?.Invoke(warning) ??
         MessageBox.Show(this, warning, "항목 영구 삭제", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
-    void DeleteSelected()
+    // 삭제(백업 포함)가 진행 중인지 확인하거나 완료를 기다릴 때 사용한다.
+    public Task DeletionTask { get; private set; } = Task.CompletedTask;
+    void DeleteSelected() => DeletionTask = DeleteSelectedAsync();
+    async Task DeleteSelectedAsync()
     {
-        if (editingField is not { } selected) return;
-        if (HasFormEdits && !ConfirmDiscard("선택 항목의 미적용 입력을 버리고 영구 삭제를 준비하시겠습니까?")) return;
-        FieldDeletionResult? result = null;
-        if (selected.Id <= 0)
+        try
         {
-            if (!ConfirmDelete($"미저장 항목: {selected.Name}\n아직 실제 SQLite 컬럼이나 값이 없습니다. 이 신규 항목을 목록에서 제거할까요?")) return;
+            if (editingField is not { } selected) return;
+            if (HasFormEdits && !ConfirmDiscard("선택 항목의 미적용 입력을 버리고 영구 삭제를 준비하시겠습니까?")) return;
+            FieldDeletionResult? result = null;
+            if (selected.Id <= 0)
+            {
+                if (!ConfirmDelete($"미저장 항목: {selected.Name}\n아직 실제 SQLite 컬럼이나 값이 없습니다. 이 신규 항목을 목록에서 제거할까요?")) return;
+            }
+            else
+            {
+                var plan = model.PreviewFieldDeletion(selected.Id); if (plan is null) return;
+                // 확인 대화상자는 UI 스레드에서 먼저 처리되고, 백업·삭제 동안만 창을 잠근다.
+                result = await model.DeleteFieldAsync(plan, p =>
+                {
+                    if (!ConfirmDelete(p.Warning)) return false;
+                    IsEnabled = false; status.Text = "백업을 만들고 항목을 삭제하는 중입니다…";
+                    return true;
+                });
+                if (result is null) return;
+            }
+            changingSelection = true;
+            try { list.SelectedItem = null; fields.Remove(selected); }
+            finally { changingSelection = false; }
+            LoadForm(null); dirty = !fields.SequenceEqual(model.Fields);
+            status.Text = result is null ? "미저장 신규 항목을 목록에서 제거했습니다." :
+                $"'{selected.Name}' 항목 영구 삭제 완료.\n백업: {result.BackupPath}" + (result.Warnings.Count == 0 ? "" : "\n" + string.Join("\n", result.Warnings));
         }
-        else
-        {
-            var plan = model.PreviewFieldDeletion(selected.Id); if (plan is null) return;
-            result = model.DeleteField(plan, p => ConfirmDelete(p.Warning)); if (result is null) return;
-        }
-        changingSelection = true;
-        try { list.SelectedItem = null; fields.Remove(selected); }
-        finally { changingSelection = false; }
-        LoadForm(null); dirty = !fields.SequenceEqual(model.Fields);
-        status.Text = result is null ? "미저장 신규 항목을 목록에서 제거했습니다." :
-            $"'{selected.Name}' 항목 영구 삭제 완료.\n백업: {result.BackupPath}" + (result.Warnings.Count == 0 ? "" : "\n" + string.Join("\n",result.Warnings));
+        catch (Exception error) { status.Text = error.Message; }
+        finally { IsEnabled = true; }
     }
     void Save()
     {

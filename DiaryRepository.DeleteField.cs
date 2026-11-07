@@ -134,7 +134,19 @@ public sealed partial class DiaryRepository
     {
         if (plan.FieldId <= 0) throw new ArgumentException("시스템 컬럼은 삭제할 수 없습니다.");
         if (!database.PrepareFieldDeletion(plan.FieldId) || !confirm(plan)) return null;
-        var result = database.Execute(c =>
+        var result = ExecuteFieldDeletion(plan, backupDirectory);
+        return result with { Warnings = database.PublishFieldDeletion(plan, result.Revision) };
+    }
+    // 확인 대화상자와 화면 이벤트는 UI 스레드에서, 백업·삭제는 백그라운드에서 실행한다.
+    public async Task<FieldDeletionResult?> DeleteFieldAsync(FieldDeletionPlan plan, Func<FieldDeletionPlan, bool> confirm, string? backupDirectory = null)
+    {
+        if (plan.FieldId <= 0) throw new ArgumentException("시스템 컬럼은 삭제할 수 없습니다.");
+        if (!database.PrepareFieldDeletion(plan.FieldId) || !confirm(plan)) return null;
+        var result = await Task.Run(() => ExecuteFieldDeletion(plan, backupDirectory));
+        return result with { Warnings = database.PublishFieldDeletion(plan, result.Revision) };
+    }
+    FieldDeletionResult ExecuteFieldDeletion(FieldDeletionPlan plan, string? backupDirectory) =>
+        database.Execute(c =>
         {
             if (!string.Equals(database.CurrentPath, plan.DatabasePath, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("DB 경로가 변경되었습니다. 삭제 대상을 다시 확인해 주세요.");
             using var tx = c.BeginTransaction(deferred: false); // Reserve the writer before backup; no DML before verified backup.
@@ -175,6 +187,4 @@ public sealed partial class DiaryRepository
                 throw new InvalidOperationException($"항목 삭제에 실패하여 DB 변경을 롤백했습니다.\n삭제 전 백업: {backup}\n{error.Message}", error);
             }
         });
-        return result with { Warnings=database.PublishFieldDeletion(plan,result.Revision) };
-    }
 }

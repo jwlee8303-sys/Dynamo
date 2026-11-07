@@ -65,11 +65,24 @@ public sealed class DiaryViewModel : INotifyPropertyChanged
         Notify(nameof(ActiveFields)); Notify(nameof(DateFields)); Notify(nameof(Rows)); Notify(nameof(IsDirty)); Notify(nameof(HasLegacyRecords));
     }
 
+    // 저장 대상 항목. 화면에서만 숨긴 항목(세션 숨김)도 DB에서 활성이면 저장·검증 대상에 포함한다.
+    IEnumerable<FieldDefinition> PersistedActiveFields => SessionVisibilityOnly ? storedFields.Where(f => f.IsActive) : ActiveFields;
+    IReadOnlyList<FieldDefinition> SaveTargetFields => SessionVisibilityOnly ? storedFields : Fields;
+
     DataRow NewDraft()
     {
         var row = Table.NewRow(); row["_key"] = Guid.NewGuid().ToString("N");
-        foreach (var field in ActiveFields) row[field.ColumnName] = DiaryRepository.CellValue(field, field.DefaultValue);
+        // 숨긴 항목도 기본값을 채워 저장 시 기본값 기록과 필수 검증이 우회되지 않게 한다.
+        foreach (var field in PersistedActiveFields) row[field.ColumnName] = DiaryRepository.CellValue(field, field.DefaultValue);
         return row;
+    }
+    // 숨긴 항목이 원인인 검증 오류에는 해결 방법을 덧붙인다.
+    ArgumentException WithHiddenHint(ArgumentException error)
+    {
+        if (!SessionVisibilityOnly) return error;
+        var hidden = storedFields.Where(f => f.IsActive && !Fields.Any(v => v.Id == f.Id && v.IsActive)).Select(f => f.Name);
+        return hidden.Any(name => error.Message.Contains(name, StringComparison.OrdinalIgnoreCase))
+            ? new ArgumentException(error.Message + "\n숨긴 항목이 원인입니다. 항목 관리에서 해당 항목을 표시하고 값을 입력해 주세요.", error) : error;
     }
     public DataRow AddRow()
     {
@@ -93,9 +106,21 @@ public sealed class DiaryViewModel : INotifyPropertyChanged
     public void Save()
     {
         if (!IsDirty) { Status = "저장할 변경 내용이 없습니다."; return; }
-        repository.SaveRows(Table, Fields, deletedIds, Revision);
+        try { repository.SaveRows(Table, SaveTargetFields, deletedIds, Revision); }
+        catch (ArgumentException error) { throw WithHiddenHint(error); }
         deletedIds.Clear(); Revision++;
         if (!SessionVisibilityOnly) Reload();
+        Status = "시험일지를 저장했습니다.";
+    }
+    // UI 스레드를 막지 않는 저장. 호출하는 화면은 저장 중 표·버튼 조작을 막아야 한다.
+    public async Task SaveAsync()
+    {
+        if (!IsDirty) { Status = "저장할 변경 내용이 없습니다."; return; }
+        Status = "저장 중입니다…";
+        try { await repository.SaveRowsAsync(Table, SaveTargetFields, deletedIds.ToArray(), Revision); }
+        catch (ArgumentException error) { throw WithHiddenHint(error); }
+        deletedIds.Clear(); Revision++;
+        if (!SessionVisibilityOnly) ApplySnapshot(await Task.Run(repository.Load));
         Status = "시험일지를 저장했습니다.";
     }
     public List<RuleConflict> PreviewRuleConflicts(IReadOnlyList<FieldDefinition> fields) => repository.PreviewRuleConflicts(fields);
@@ -111,6 +136,15 @@ public sealed class DiaryViewModel : INotifyPropertyChanged
     {
         if (IsDirty) throw new InvalidOperationException("시험일지 행 변경 내용을 먼저 저장하거나 취소해 주세요.");
         var result = repository.DeleteField(plan, confirm);
+        if (result is not null && Revision != result.Revision)
+            try { RefreshAfterFieldDeletion(plan.FieldId); }
+            catch (Exception error) { result = result with { Warnings = result.Warnings.Append("삭제는 완료되었으나 작성 데이터 재조회 실패: " + error.Message).ToArray() }; }
+        return result;
+    }
+    public async Task<FieldDeletionResult?> DeleteFieldAsync(FieldDeletionPlan plan, Func<FieldDeletionPlan, bool> confirm)
+    {
+        if (IsDirty) throw new InvalidOperationException("시험일지 행 변경 내용을 먼저 저장하거나 취소해 주세요.");
+        var result = await repository.DeleteFieldAsync(plan, confirm);
         if (result is not null && Revision != result.Revision)
             try { RefreshAfterFieldDeletion(plan.FieldId); }
             catch (Exception error) { result = result with { Warnings = result.Warnings.Append("삭제는 완료되었으나 작성 데이터 재조회 실패: " + error.Message).ToArray() }; }

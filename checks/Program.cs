@@ -90,6 +90,7 @@ static class Checks
         FieldDeletionChecks.Run();
         ValidationChecks.Run();
         FieldManagerChecks.Run();
+        HistoryChecks.Run();
         var window = new MainWindow(false); window.Show(); window.UpdateLayout();
         var appAssembly = typeof(MainWindow).Assembly;
         var informationalVersion = appAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;

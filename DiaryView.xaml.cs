@@ -15,7 +15,7 @@ public partial class DiaryView : UserControl, IDisposable
     DatabaseManager? database;
     DiaryRepository? repository;
     int loadGeneration;
-    bool disposed, rowHeaderSelection, deleting;
+    bool disposed, rowHeaderSelection, deleting, saving;
     DispatcherOperation? pendingScroll;
     bool scrollOnActivation;
     readonly DataGridAutoFit columnAutoFit;
@@ -143,6 +143,7 @@ public partial class DiaryView : UserControl, IDisposable
     }
     public bool ConfirmLeave()
     {
+        if (saving) return false; // 저장 중에는 화면 이동·경로 변경을 허용하지 않는다.
         if (IsLoading) return true;
         if (!EnsureCommit()) return false;
         if (Model?.IsDirty != true) return true;
@@ -207,9 +208,16 @@ public partial class DiaryView : UserControl, IDisposable
     }
     async void SaveRows(object sender, RoutedEventArgs e)
     {
-        if (!EnsureCommit()) return;
-        try { Model!.Save(); await RefreshAsync(); Model.Status = "시험일지를 저장했습니다."; }
+        if (saving || !EnsureCommit()) return;
+        // 저장(DB 쓰기) 중에는 표와 버튼을 잠가 DataTable이 바뀌지 않게 하고 UI 스레드는 막지 않는다.
+        saving = true; DiaryActions.IsEnabled = DateActions.IsEnabled = DiaryGrid.IsEnabled = false;
+        try { await Model!.SaveAsync(); await RefreshAsync(); Model.Status = "시험일지를 저장했습니다."; }
         catch (Exception error) { ShowError(error); }
+        finally
+        {
+            saving = false;
+            if (!IsLoading) DiaryActions.IsEnabled = DateActions.IsEnabled = DiaryGrid.IsEnabled = true;
+        }
     }
     async void ReloadRows(object sender, RoutedEventArgs e) { if (ConfirmLeave()) await RefreshAsync(); }
     async void SearchDates(object sender, RoutedEventArgs e)

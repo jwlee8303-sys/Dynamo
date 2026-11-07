@@ -82,6 +82,9 @@ static class EntryChecks
             Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords WHERE Id IN (2,3,7,9)")) == 4, "Undisplayed rows remain intact");
             Assert(repo.LoadLegacyRecords().Rows[0]["Memo"].ToString() == "원본 유지", "Legacy TestRecords data remains intact");
             SmallDatabaseChecks(root);
+            HiddenFieldChecks(root);
+            AsyncSaveAndFolderChecks(root);
+            DefaultFolderChecks();
             UiChecks(db, fields, root);
             Console.WriteLine($"PASS: {count} entry checks (recent five, period SQL, session visibility, partial save, Delete, async loading and scrolling).");
         }
@@ -89,6 +92,72 @@ static class EntryChecks
         {
             if (Path.GetDirectoryName(root) == Path.TrimEndingDirectorySeparator(Path.GetTempPath()) && Path.GetFileName(root).StartsWith("DynamoEntryChecks-")) Directory.Delete(root, true);
         }
+    }
+
+    // 화면에서만 숨긴 항목도 신규 행 저장 시 기본값이 기록되고 필수 검증이 적용되어야 한다.
+    static void HiddenFieldChecks(string root)
+    {
+        var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "hidden-settings.json")));
+        db.ChangeFolder(Path.Combine(root, "hidden"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var repo = new DiaryRepository(db); var writer = new DiaryViewModel(repo); writer.Reload();
+        writer.SaveFields([
+            new(-1, "일자", FieldKind.Date, 0, true, false, ""), new(-2, "숨김기본", FieldKind.Text, 1, true, false, "기본값A"),
+            new(-3, "숨김필수", FieldKind.Text, 2, true, true, "기본값R")]);
+        var fields = writer.Fields;
+        var model = new DiaryViewModel(repo, sessionVisibilityOnly: true); model.Reload();
+        model.SaveFields(model.Fields.Select(f => f.Id == fields[1].Id || f.Id == fields[2].Id ? f with { IsActive = false } : f).ToList());
+        Assert(model.ActiveFields.Count == 1, "Two fields hidden for the session");
+        var row = model.AddRow(); row[model.ActiveFields[0].ColumnName] = "2026-10-10"; model.Save();
+        Assert(Convert.ToString(Sql(db, $"SELECT Value FROM FieldValues WHERE FieldId={fields[1].Id}")) == "기본값A", "Hidden field default is stored for a new row");
+        Assert(Convert.ToString(Sql(db, $"SELECT Value FROM FieldValues WHERE FieldId={fields[2].Id}")) == "기본값R", "Hidden required default is stored for a new row");
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM FieldValues")) == 3, "Every persisted-active field is stored");
+
+        // 기본값 없는 필수 항목을 숨기면 값 없이 저장되지 않아야 한다.
+        writer.Reload();
+        writer.SaveFields([.. writer.Fields, new(-4, "숨김필수빈값", FieldKind.Text, 3, true, true, "")], allowRuleConflicts: true);
+        var strict = new DiaryViewModel(repo, sessionVisibilityOnly: true); strict.Reload();
+        long strictId = strict.Fields.Single(f => f.Name == "숨김필수빈값").Id;
+        strict.SaveFields(strict.Fields.Select(f => f.Id == strictId ? f with { IsActive = false } : f).ToList());
+        var bad = strict.AddRow(); bad[strict.ActiveFields[0].ColumnName] = "2026-10-11";
+        long before = Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords"));
+        bool rejected = false; string message = "";
+        try { strict.Save(); } catch (ArgumentException error) { rejected = true; message = error.Message; }
+        Assert(rejected && message.Contains("숨긴 항목"), "Hidden required field blocks save with a hint");
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == before, "Rejected save writes nothing");
+    }
+
+    // 비동기 저장·경로 변경이 동기 경로와 같은 결과를 내고 이벤트는 호출 스레드에서 발생해야 한다.
+    static void AsyncSaveAndFolderChecks(string root)
+    {
+        var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "async-settings.json")));
+        db.ChangeFolder(Path.Combine(root, "async-a"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var repo = new DiaryRepository(db); var model = new DiaryViewModel(repo); model.Reload();
+        model.SaveFields([new(-1, "일자", FieldKind.Date, 0, true, false, ""), new(-2, "내용", FieldKind.Text, 1, true, false, "")]);
+        model.AddRow(); model.Table.Rows[0][model.ActiveFields[0].ColumnName] = "2026-10-10"; model.Table.Rows[0][model.ActiveFields[1].ColumnName] = "비동기";
+        EntryUiWait.Wait(model.SaveAsync());
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 1 && !model.IsDirty && !model.Table.Rows[0].IsNull("_id"), "Async save writes, assigns IDs and clears dirty state");
+
+        int thread = Environment.CurrentManagedThreadId, eventThread = -1;
+        db.DatabaseChanged += (_, _) => eventThread = Environment.CurrentManagedThreadId;
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+        try
+        {
+            var task = db.ChangeFolderAsync(Path.Combine(root, "async-b"), DatabaseChangeMode.CopyCurrent, _ => true, _ => true);
+            EntryUiWait.Wait(task);
+            Assert(task.Result && db.CurrentPath!.Contains("async-b") && eventThread == thread, "Async folder change copies the DB and raises DatabaseChanged on the caller thread");
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 1, "Copied DB keeps the saved record");
+    }
+
+    // 기본 DB 폴더 결정: 쓸 수 있는 실행 폴더 우선, 기존 DB 재연결, 항상 전체 경로 반환.
+    static void DefaultFolderChecks()
+    {
+        string folder = DatabaseSettings.DefaultFolder;
+        Assert(Path.IsPathFullyQualified(folder) && (folder == DatabaseSettings.PortableFolder || folder == DatabaseSettings.LegacyFolder), "Default folder is the portable or legacy location");
+        if (File.Exists(Path.Combine(DatabaseSettings.PortableFolder, "TestDiary.db"))) Assert(folder == DatabaseSettings.PortableFolder, "Existing portable DB wins");
+        else if (File.Exists(Path.Combine(DatabaseSettings.LegacyFolder, "TestDiary.db"))) Assert(folder == DatabaseSettings.LegacyFolder, "Existing legacy DB is reconnected instead of creating an empty DB");
     }
 
     static void SmallDatabaseChecks(string root)

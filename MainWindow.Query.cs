@@ -18,6 +18,11 @@ public partial class MainWindow
             {
                 changingTab = true; MainTabs.SelectedItem = activeTab; changingTab = false; return;
             }
+            // 장비이력 탭에서 저장하지 않은 변경이 있으면 다른 탭으로 나가기 전에 확인한다.
+            if (ReferenceEquals(activeTab, HistoryTab) && !ReferenceEquals(next, HistoryTab) && !EquipmentHistory.ConfirmLeave())
+            {
+                changingTab = true; MainTabs.SelectedItem = activeTab; changingTab = false; return;
+            }
             activeTab = next;
             if (ReferenceEquals(next, QueryTab)) DiaryQuery.RefreshWhenActivated();
         };

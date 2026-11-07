@@ -29,7 +29,10 @@ public partial class MainWindow
             if (App.Database.CurrentPath is null)
                 DatabaseSettingsStatus.Text = "DB 연결을 취소했습니다. 설정에서 저장 위치를 선택해 주세요.";
         }
-        catch (Exception error) { ShowDatabaseError(error); }
+        catch (Exception error)
+        {
+            ShowDatabaseError(new IOException(error.Message + "\n\n쓰기 권한이 없는 폴더라면 설정 탭에서 쓸 수 있는 DB 저장 폴더(예: 사용자 폴더)를 지정해 주세요.", error));
+        }
         UpdateDatabaseDisplay();
     }
 
@@ -54,8 +57,11 @@ public partial class MainWindow
         if (dialog.ShowDialog(this) == true) DatabaseFolderInput.Text = dialog.FolderName;
     }
 
-    void SaveDatabaseSettings(object sender, RoutedEventArgs e)
+    bool changingDatabase;
+
+    async void SaveDatabaseSettings(object sender, RoutedEventArgs e)
     {
+        if (changingDatabase) return;
         try
         {
             var folder = DatabaseSettings.NormalizeFolder(DatabaseFolderInput.Text);
@@ -66,8 +72,14 @@ public partial class MainWindow
             }
             var mode = ExistingDatabaseOption.IsChecked == true ? DatabaseChangeMode.UseExisting
                 : EmptyDatabaseOption.IsChecked == true ? DatabaseChangeMode.CreateEmpty : DatabaseChangeMode.CopyCurrent;
-            if (!DiaryQuery.ResolvePendingChanges("DB 저장 경로를 변경합니다.") || !DiaryEditor.ConfirmLeave()) return;
-            if (!App.Database.ChangeFolder(folder, mode, ConfirmFolder, ConfirmDatabase))
+            if (!DiaryQuery.ResolvePendingChanges("DB 저장 경로를 변경합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave()) return;
+            // 백업·무결성 검사 동안 창 전체 조작을 막는다. 다른 화면이 DB 잠금을 기다리며 UI를 멈추는 일을 방지한다.
+            changingDatabase = true; MainTabs.IsEnabled = false;
+            DatabaseSettingsStatus.Text = "DB 경로를 변경하는 중입니다. 완료될 때까지 기다려 주세요…";
+            // 확인 대화상자는 백그라운드 스레드에서 호출되므로 UI 스레드로 전달한다.
+            bool changed = await App.Database.ChangeFolderAsync(folder, mode,
+                path => Dispatcher.Invoke(() => ConfirmFolder(path)), path => Dispatcher.Invoke(() => ConfirmDatabase(path)));
+            if (!changed)
             {
                 DatabaseSettingsStatus.Text = "변경을 취소했습니다. 현재 DB와 저장 설정을 유지합니다.";
                 return;
@@ -76,6 +88,7 @@ public partial class MainWindow
             DatabaseSettingsStatus.Text = "DB 연결과 설정 저장을 완료했습니다. 다음 실행에도 이 경로를 사용합니다.";
         }
         catch (Exception error) { ShowDatabaseError(error); }
+        finally { changingDatabase = false; MainTabs.IsEnabled = true; }
         UpdateDatabaseDisplay();
     }
 

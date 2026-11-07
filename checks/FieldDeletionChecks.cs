@@ -93,7 +93,10 @@ static class FieldDeletionChecks
             var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};
             foreach(string arg in new[]{"--field-deletion-restart",settings.FilePath,target.ToString(),fields[2].Id.ToString()})start.ArgumentList.Add(arg);
             using(var child=Process.Start(start)!){if(!child.WaitForExit(15000)){child.Kill(true);throw new TimeoutException("Field deletion restart timed out");}Assert(child.ExitCode==0,child.StandardError.ReadToEnd());Console.Write(child.StandardOutput.ReadToEnd());}
-            StructuralChecks(Path.Combine(root,"structures"));PhysicalChecks(Path.Combine(root,"physical"));WalCheck(Path.Combine(root,"wal"));UiChecks(Path.Combine(root,"ui"));
+            StructuralChecks(Path.Combine(root,"structures"));PhysicalChecks(Path.Combine(root,"physical"));WalCheck(Path.Combine(root,"wal"));// 실제 앱처럼 await 이후 코드가 UI 스레드로 돌아오도록 동기화 컨텍스트를 설치한다.
+            var previousContext=SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(System.Windows.Threading.Dispatcher.CurrentDispatcher));
+            try{UiChecks(Path.Combine(root,"ui"));}finally{SynchronizationContext.SetSynchronizationContext(previousContext);}
             Console.WriteLine($"PASS: {count} field-deletion checks (confirmation, verified backup/WAL, EAV/physical DROP, references, history, rollback, restart and UI synchronization).");
         }
         finally
@@ -161,11 +164,11 @@ static class FieldDeletionChecks
             var list=Get<ListBox>(dialog,"list");var delete=Get<Button>(dialog,"deleteButton");
             Assert(!delete.IsEnabled,"Delete disabled with no selection");list.SelectedItem=Get<ObservableCollection<FieldDefinition>>(dialog,"fields").Single(f=>f.Id==fields[1].Id);
             Assert(delete.IsEnabled,"Selected user field enables delete");
-            string warning="";dialog.DeletionConfirmation=text=>{warning=text;return false;};string before=Dump(db);Click(delete);
+            string warning="";dialog.DeletionConfirmation=text=>{warning=text;return false;};string before=Dump(db);Click(delete);EntryUiWait.Wait(dialog.DeletionTask);
             Assert(Dump(db)==before&&warning.Contains("PID_Set(P)")&&warning.Contains("FieldValues.Value"),"UI cancellation shows metadata and preserves DB");
             query.TrySetEditingAllowed(true);query.Model.Result!.Table.Rows[0][fields[2].ColumnName]="5";query.PendingChangesPrompt=(_,_)=>PendingChangesChoice.Cancel;
-            dialog.DeletionConfirmation=_=>true;Click(delete);Assert(repo.LoadDefinitions().Any(f=>f.Id==fields[1].Id)&&query.Model.IsDirty,"Pending lookup edit cancellation blocks field deletion");
-            query.PendingChangesPrompt=(_,_)=>PendingChangesChoice.Discard;query.TrySetEditingAllowed(false);Click(delete);EntryUiWait.Wait(query.QueryTask);EntryUiWait.Pump();
+            dialog.DeletionConfirmation=_=>true;Click(delete);EntryUiWait.Wait(dialog.DeletionTask);Assert(repo.LoadDefinitions().Any(f=>f.Id==fields[1].Id)&&query.Model.IsDirty,"Pending lookup edit cancellation blocks field deletion");
+            query.PendingChangesPrompt=(_,_)=>PendingChangesChoice.Discard;query.TrySetEditingAllowed(false);Click(delete);EntryUiWait.Wait(dialog.DeletionTask);EntryUiWait.Wait(query.QueryTask);EntryUiWait.Pump();
             Assert(!entry.Model!.Fields.Any(f=>f.Id==fields[1].Id)&&!((DataGrid)entry.FindName("DiaryGrid")).Columns.Any(c=>c.SortMemberPath==fields[1].ColumnName),"Authoring grid synchronized immediately");
             Assert(!query.Model.SearchFields.Any(f=>f.Id==fields[1].Id)&&!grid.Columns.Any(c=>c.SortMemberPath==fields[1].ColumnName),"Lookup/search columns synchronized");
             Assert(((ComboBox)query.FindName("SearchField")).SelectedItem is null&&Get<Dictionary<long,DiaryFilter>>(query,"columnFilters").Keys.SequenceEqual(new[]{fields[2].Id}),"Only deleted primary search/filter cleared");
@@ -175,11 +178,11 @@ static class FieldDeletionChecks
             Assert(settings.HiddenQueryFields(db.CurrentPath!).SetEquals(new[]{fields[3].Id}),"Only deleted hidden-field setting removed");
             Assert(query.Model.Count==2,"Search/filter removal restores remaining matching records");
             string unchanged=Dump(db);int backups=Directory.GetFiles(Path.Combine(root,"data","Backups")).Length;
-            Get<TextBox>(dialog,"name").Text="미저장 신규 항목";Click(Get<Button>(dialog,"applyButton"));Click(delete);
+            Get<TextBox>(dialog,"name").Text="미저장 신규 항목";Click(Get<Button>(dialog,"applyButton"));Click(delete);EntryUiWait.Wait(dialog.DeletionTask);
             Assert(Dump(db)==unchanged&&Directory.GetFiles(Path.Combine(root,"data","Backups")).Length==backups,"Deleting unsaved draft touches no DB or backup");
-            list.SelectedItem=Get<ObservableCollection<FieldDefinition>>(dialog,"fields").Single(f=>f.Id==fields[2].Id);Click(delete);EntryUiWait.Wait(query.QueryTask);
+            list.SelectedItem=Get<ObservableCollection<FieldDefinition>>(dialog,"fields").Single(f=>f.Id==fields[2].Id);Click(delete);EntryUiWait.Wait(dialog.DeletionTask);EntryUiWait.Wait(query.QueryTask);
             Assert(((ComboBox)query.FindName("StatisticsField")).Items.Count==0&&query.Model.Statistics is null,"Deleted numeric statistics target cleared");
-            list.SelectedItem=Get<ObservableCollection<FieldDefinition>>(dialog,"fields").Single(f=>f.Id==fields[0].Id);Click(delete);EntryUiWait.Pump();
+            list.SelectedItem=Get<ObservableCollection<FieldDefinition>>(dialog,"fields").Single(f=>f.Id==fields[0].Id);Click(delete);EntryUiWait.Wait(dialog.DeletionTask);EntryUiWait.Pump();
             Assert(query.Model.DateFields.Count==0&&query.Model.Result is null&&entry.Model.DateFields.Count==0,"Deleting last date safely clears period lookup while preserving records");
             Assert(Convert.ToInt64(Sql(db,"SELECT count(*) FROM DiaryRecords"))==2,"UI field deletion never deletes diary rows");
         }

@@ -148,7 +148,10 @@ public sealed partial class DiaryRepository(DatabaseManager database)
         });
     }
 
-    public void SaveRows(DataTable table, IReadOnlyList<FieldDefinition> fields, IReadOnlyCollection<long> deletedIds, long expectedRevision)
+    // 저장 계획: UI 스레드에서 DataTable을 읽어 만든다. DB 쓰기 단계는 DataTable에 접근하지 않는다.
+    sealed record RowSavePlan(List<FieldDefinition> Active, List<DataRow> Rows, List<(long? Id, bool Unchanged)> Meta, List<string[]> Values);
+
+    static RowSavePlan PlanRows(DataTable table, IReadOnlyList<FieldDefinition> fields)
     {
         var active = fields.Where(f => f.IsActive).ToList();
         var rows = table.Rows.Cast<DataRow>().Where(r => r.RowState != DataRowState.Deleted).ToList();
@@ -159,45 +162,68 @@ public sealed partial class DiaryRepository(DatabaseManager database)
             try { return DiaryValue.Normalize(field, row[field.ColumnName]); }
             catch (ArgumentException error) { throw new ArgumentException($"{index + 1}행: {error.Message}"); }
         }).ToArray()).ToList();
-        var committedIds = database.Execute(c =>
+        var meta = rows.Select(r => (r.IsNull("_id") ? (long?)null : (long)r["_id"], r.RowState == DataRowState.Unchanged)).ToList();
+        return new(active, rows, meta, values);
+    }
+
+    List<long> WriteRows(RowSavePlan plan, IReadOnlyCollection<long> deletedIds, long expectedRevision) => database.Execute(c =>
+    {
+        var (active, _, meta, values) = plan;
+        using var tx = c.BeginTransaction(); CheckRevision(c, tx, expectedRevision);
+        var currentFields = ReadFields(c, tx).ToDictionary(f => f.Id);
+        foreach (var field in active)
+            if (!currentFields.TryGetValue(field.Id, out var current) || current.Kind != field.Kind || current.Rule != field.Rule || current.IsRequired != field.IsRequired)
+                throw new InvalidOperationException("입력 항목 또는 검증 규칙이 변경되었습니다. 다시 조회해 주세요.");
+        var ids = new List<long>();
+        foreach (long id in deletedIds) Run(c, tx, "DELETE FROM DiaryRecords WHERE Id=$id", ("$id", id));
+        string now = DateTime.UtcNow.ToString("O");
+        for (int i = 0; i < meta.Count; i++)
         {
-            using var tx = c.BeginTransaction(); CheckRevision(c, tx, expectedRevision);
-            var currentFields = ReadFields(c, tx).ToDictionary(f => f.Id);
-            foreach (var field in active)
-                if (!currentFields.TryGetValue(field.Id, out var current) || current.Kind != field.Kind || current.Rule != field.Rule || current.IsRequired != field.IsRequired)
-                    throw new InvalidOperationException("입력 항목 또는 검증 규칙이 변경되었습니다. 다시 조회해 주세요.");
-            var ids = new List<long>();
-            foreach (long id in deletedIds) Run(c, tx, "DELETE FROM DiaryRecords WHERE Id=$id", ("$id", id));
-            string now = DateTime.UtcNow.ToString("O");
-            for (int i = 0; i < rows.Count; i++)
+            long id;
+            if (meta[i].Id is null)
             {
-                var row = rows[i]; long id;
-                if (row.IsNull("_id"))
-                {
-                    using var insert = Command(c, tx, "INSERT INTO DiaryRecords(CreatedUtc,ModifiedUtc) VALUES($now,$now) RETURNING Id", ("$now", now));
-                    id = Convert.ToInt64(insert.ExecuteScalar());
-                }
-                else
-                {
-                    id = (long)row["_id"];
-                    if (row.RowState == DataRowState.Unchanged) { ids.Add(id); continue; }
-                    using var update = Command(c, tx, "UPDATE DiaryRecords SET ModifiedUtc=$now WHERE Id=$id", ("$now", now), ("$id", id));
-                    if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("수정할 행이 DB에 없습니다. 다시 조회해 주세요.");
-                }
-                ids.Add(id);
-                for (int f = 0; f < active.Count; f++)
-                    Run(c, tx, "INSERT INTO FieldValues(RecordId,FieldId,Value) VALUES($record,$field,$value) ON CONFLICT(RecordId,FieldId) DO UPDATE SET Value=excluded.Value",
-                        ("$record", id), ("$field", active[f].Id), ("$value", values[i][f]));
+                using var insert = Command(c, tx, "INSERT INTO DiaryRecords(CreatedUtc,ModifiedUtc) VALUES($now,$now) RETURNING Id", ("$now", now));
+                id = Convert.ToInt64(insert.ExecuteScalar());
             }
-            Run(c, tx, "UPDATE DiarySchemaState SET Revision=Revision+1 WHERE Id=1"); tx.Commit(); return ids;
-        });
-        // Apply generated IDs only after commit, so retries cannot duplicate an already saved row.
+            else
+            {
+                id = meta[i].Id!.Value;
+                if (meta[i].Unchanged) { ids.Add(id); continue; }
+                using var update = Command(c, tx, "UPDATE DiaryRecords SET ModifiedUtc=$now WHERE Id=$id", ("$now", now), ("$id", id));
+                if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("수정할 행이 DB에 없습니다. 다시 조회해 주세요.");
+            }
+            ids.Add(id);
+            for (int f = 0; f < active.Count; f++)
+                Run(c, tx, "INSERT INTO FieldValues(RecordId,FieldId,Value) VALUES($record,$field,$value) ON CONFLICT(RecordId,FieldId) DO UPDATE SET Value=excluded.Value",
+                    ("$record", id), ("$field", active[f].Id), ("$value", values[i][f]));
+        }
+        Run(c, tx, "UPDATE DiarySchemaState SET Revision=Revision+1 WHERE Id=1"); tx.Commit(); return ids;
+    });
+
+    // Apply generated IDs only after commit, so retries cannot duplicate an already saved row.
+    static void ApplySavedRows(DataTable table, RowSavePlan plan, List<long> committedIds)
+    {
+        var (active, rows, _, values) = plan;
         for (int i = 0; i < rows.Count; i++)
         {
             rows[i]["_id"] = committedIds[i];
             for (int f = 0; f < active.Count; f++) rows[i][active[f].ColumnName] = CellValue(active[f], values[i][f]);
         }
         table.AcceptChanges();
+    }
+
+    public void SaveRows(DataTable table, IReadOnlyList<FieldDefinition> fields, IReadOnlyCollection<long> deletedIds, long expectedRevision)
+    {
+        var plan = PlanRows(table, fields);
+        ApplySavedRows(table, plan, WriteRows(plan, deletedIds, expectedRevision));
+    }
+
+    // DB 쓰기를 백그라운드에서 실행한다. 계획과 반영은 호출한 UI 스레드에서 수행한다.
+    public async Task SaveRowsAsync(DataTable table, IReadOnlyList<FieldDefinition> fields, IReadOnlyCollection<long> deletedIds, long expectedRevision)
+    {
+        var plan = PlanRows(table, fields);
+        var ids = await Task.Run(() => WriteRows(plan, deletedIds, expectedRevision));
+        ApplySavedRows(table, plan, ids);
     }
 
     // Unknown legacy schemas are never rewritten. Provide a read-only compatibility view instead.

@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         BuildDynamo();
         BuildConversions();
         DiaryEditor.AttachDatabase(App.Database);
+        EquipmentHistory.AttachDatabase(App.Database);
         if (initializeDatabase) DiaryQuery.AttachDatabase(App.Database, App.Settings);
         InitializeQueryNavigation();
         ready = true;
@@ -43,7 +44,8 @@ public partial class MainWindow : Window
         Closed += (_, _) => pulse.Stop();
         Closed += (_, _) => DiaryEditor.Dispose();
         Closed += (_, _) => DiaryQuery.Dispose();
-        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave()) e.Cancel = true; };
+        Closed += (_, _) => EquipmentHistory.Dispose();
+        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave()) e.Cancel = true; };
         if (initializeDatabase) Loaded += InitializeDatabase;
     }
     static void Add(Grid grid, UIElement item, int row, int col)

@@ -24,6 +24,7 @@
    <TabItem Header="단위환산"><DockPanel Margin="28,20"><StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12"><TextBlock Text="소수점" VerticalAlignment="Center" Margin="0,0,12,0"/><local:NumericUpDown x:Name="ConversionDecimals" Width="65" Minimum="0" Maximum="4" Value="2"/></StackPanel><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="ConversionCards"/></ScrollViewer></DockPanel></TabItem>
    <TabItem Header="시험일지 작성"><local:DiaryView x:Name="DiaryEditor"/></TabItem>
    <TabItem x:Name="QueryTab" Header="시험일지 조회"><local:DiaryQueryView x:Name="DiaryQuery"/></TabItem>
+   <TabItem x:Name="HistoryTab" Header="장비이력"><local:EquipmentHistoryView x:Name="EquipmentHistory"/></TabItem>
    <TabItem Header="설정">
     <DockPanel>
      <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="28,12">

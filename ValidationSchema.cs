@@ -9,8 +9,12 @@ public static class ValidationSchema
     public static string Install(DatabaseManager database, bool removeApprovedHistoryProtectionTriggers = false) => database.Execute(c =>
     {
         string path = database.CurrentPath!;
+        // 쓰기 예약을 먼저 확보한다. 이후 다른 프로세스는 백업~마이그레이션 사이에 쓸 수 없으므로
+        // 백업이 마이그레이션 직전 데이터 전체를 담는다.
+        using var tx = c.BeginTransaction(deferred: false);
         using (var version = c.CreateCommand())
         {
+            version.Transaction = tx;
             version.CommandText = "SELECT Version FROM DiarySchemaState WHERE Id=1";
             long current = Convert.ToInt64(version.ExecuteScalar());
             if (current == 2) return "이미 입력 규칙 스키마가 설치되어 있습니다.";
@@ -18,13 +22,14 @@ public static class ValidationSchema
         }
         string backupPath = path + ".before-validation-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8] + ".db";
         using (var reservation = new FileStream(backupPath, FileMode.CreateNew, FileAccess.Write)) { }
-        using (var backup = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Mode = SqliteOpenMode.ReadWrite, Pooling = false }.ToString()))
+        // 쓰기 트랜잭션이 열린 연결에서 백업 API를 쓰지 않도록 별도의 읽기 연결을 사용한다.
+        using (var source = DatabaseManager.Open(path, SqliteOpenMode.ReadOnly))
+        using (var backup = DatabaseManager.Open(backupPath, SqliteOpenMode.ReadWrite))
         {
-            backup.Open(); c.BackupDatabase(backup);
+            source.BackupDatabase(backup);
             using var integrity = backup.CreateCommand(); integrity.CommandText = "PRAGMA integrity_check";
             if (!Equals(integrity.ExecuteScalar(), "ok")) throw new InvalidDataException("백업 무결성 검사에 실패했습니다.");
         }
-        using var tx = c.BeginTransaction();
         long[] Counts()
         {
             return new[] { "DiaryRecords", "FieldValues", "RecordChangeHistory" }.Select(table =>

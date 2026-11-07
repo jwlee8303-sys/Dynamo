@@ -8,7 +8,39 @@ public sealed class DatabaseSettings
 {
     static readonly object Gate = new();
     public event EventHandler? Changed;
-    public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TestDiary", "Data");
+    // 실행 파일 옆 "data" 폴더 (휴대용 위치)
+    public static string PortableFolder => Path.Combine(AppContext.BaseDirectory, "data");
+    // 이전 버전의 기본 위치 (사용자별 쓰기 가능 저장소)
+    public static string LegacyFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TestDiary", "Data");
+
+    // 설정 파일이 없을 때의 기본 DB 폴더. 우선순위:
+    // 1) 실행 폴더\data에 DB가 있으면 사용, 2) 이전 위치에 기존 DB가 있으면 재연결(빈 DB 생성 방지),
+    // 3) 실행 폴더\data에 쓸 수 있으면 사용, 4) 쓸 수 없으면(예: Program Files) 이전 위치로 대체
+    public static string DefaultFolder
+    {
+        get
+        {
+            if (File.Exists(Path.Combine(PortableFolder, "TestDiary.db"))) return PortableFolder;
+            if (File.Exists(Path.Combine(LegacyFolder, "TestDiary.db"))) return LegacyFolder;
+            return CanCreateFolder(PortableFolder) ? PortableFolder : LegacyFolder;
+        }
+    }
+
+    // 폴더를 만들 수 있는지(가장 가까운 기존 상위 폴더에 쓸 수 있는지) 확인한다. 폴더는 만들지 않는다.
+    static bool CanCreateFolder(string folder)
+    {
+        try
+        {
+            var probeFolder = folder;
+            while (!Directory.Exists(probeFolder))
+                probeFolder = Path.GetDirectoryName(probeFolder) ?? throw new DirectoryNotFoundException(folder);
+            var probe = Path.Combine(probeFolder, ".testdiary-probe-" + Guid.NewGuid().ToString("N"));
+            using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            stream.WriteByte(0);
+            return true;
+        }
+        catch { return false; }
+    }
     public string FilePath { get; }
     public DatabaseSettings(string? filePath = null) => FilePath = filePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TestDiary", "settings.json");
 

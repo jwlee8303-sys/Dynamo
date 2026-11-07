@@ -241,17 +241,29 @@ public partial class DiaryQueryView : UserControl, IDisposable
         e.Handled = true; CopyToClipboard();
     }
     void CopyToClipboard() => Run(() => { if (!Commit()) return; var text = CopySelectionText(); if (text.Length > 0) Clipboard.SetText(text); });
+    bool exporting;
     async void Export(object sender, RoutedEventArgs e)
     {
+        if (exporting) return;
         await QueryTask;
-        Run(() =>
+        try
         {
             if (!Commit() || Model?.Result is null) return;
             var dialog = new SaveFileDialog { Filter = "Excel 통합 문서 (*.xlsx)|*.xlsx", DefaultExt = ".xlsx", AddExtension = true, FileName = $"시험일지_{queriedStart:yyyyMMdd}_{queriedEnd:yyyyMMdd}.xlsx", OverwritePrompt = true };
             if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-            DiaryExcelExporter.Export(dialog.FileName, QueryGrid.Items.OfType<DataRowView>().Select(r => r.Row), VisibleColumns());
+            // UI 요소와 DataTable은 UI 스레드에서 읽고, 파일 생성만 백그라운드에서 실행한다.
+            // 작업 스레드가 셀 값을 읽는 동안 변경 취소·저장이 같은 테이블을 바꾸지 않도록 값을 복사해 둔다.
+            var source = QueryGrid.Items.OfType<DataRowView>().Select(r => r.Row).ToList();
+            var snapshotTable = source.Count > 0 ? source[0].Table!.Clone() : new System.Data.DataTable();
+            foreach (var row in source) snapshotTable.ImportRow(row);
+            var rows = snapshotTable.Rows.Cast<System.Data.DataRow>().ToList();
+            var columns = VisibleColumns(); var file = dialog.FileName;
+            exporting = true; QueryGrid.IsEnabled = false; Model.Status = "Excel 파일을 만드는 중입니다…";
+            await Task.Run(() => DiaryExcelExporter.Export(file, rows, columns));
             Model.Status = $"{Model.Count}건을 Excel로 내보냈습니다. DB 데이터는 변경되지 않았습니다.";
-        });
+        }
+        catch (Exception error) { ShowError(error); }
+        finally { exporting = false; QueryGrid.IsEnabled = true; }
     }
     void CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
     {

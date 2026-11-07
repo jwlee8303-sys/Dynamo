@@ -25,13 +25,24 @@ dotnet run --project Dynamo.csproj
 
 계산할 항목은 비워 둡니다. 다이나모 입력을 수정하면 결과를 지우고, 계산하기 또는 Enter로 다시 계산합니다. 단위 및 소수점 변경은 자동 재계산합니다. 초기화는 입력과 결과를 지우며 선택 단위와 소수점 설정은 유지합니다. 원본처럼 다이나모의 계산 불가 항목은 별도 오류 패널 없이 표시됩니다.
 
+## 장비이력
+
+**장비이력** 탭에서 일자와 내용(자유 텍스트)을 기록하고 이미지를 첨부합니다.
+
+- 왼쪽 목록에서 이력을 선택하면 오른쪽에 표시되고 바로 수정할 수 있습니다. 기간(시작·종료일)으로 조회하며, 한쪽만 지정해도 됩니다.
+- 이미지는 **끌어다 놓기** 또는 **이미지 추가…** 로 첨부합니다(png, jpg, bmp, gif, tif). 이미지를 더블클릭하면 원본을 엽니다.
+- **저장**하면 이미지가 DB 폴더의 `photo` 폴더로 복사되며, 파일 이름은 항상 `이력일자_업로드시간`(예: `20261024_153012.png`)으로 바뀝니다. 같은 이름이 있으면 `_2`, `_3`을 붙이고, `photo` 폴더 안의 기존 파일은 이름을 바꾸거나 덮어쓰지 않습니다.
+- 이력을 삭제하거나 이미지를 떼어 내도 `photo` 폴더의 파일은 지우지 않습니다.
+- **Excel 내보내기**는 현재 목록에 조회된 이력을 `.xlsx`(일자·내용·첨부 이미지 파일명)로 저장합니다.
+- 장비이력 테이블은 처음 저장할 때 DB에 만들어지며, 조회만으로는 DB를 변경하지 않습니다.
+
 ## SQLite 저장 위치 설정
 
 설정 탭에서 DB 저장 폴더를 입력하거나 **찾아보기**로 선택한 뒤 **설정 저장**을 누릅니다.
 현재 적용된 `TestDiary.db` 전체 경로는 설정 화면 하단에서 확인할 수 있습니다.
 
 - 사용자별 설정: `%LOCALAPPDATA%\TestDiary\settings.json` (`DatabaseFolder` 항목)
-- 최초 기본 폴더: `%LOCALAPPDATA%\TestDiary\Data`
+- 최초 기본 폴더: 실행 파일이 있는 폴더의 `data` (`<실행 폴더>\data`)
 - 없는 폴더 및 새 DB 생성은 각각 확인을 받은 후 진행합니다. 취소해도 계산기를 사용할 수 있습니다.
 - 경로 변경 시 현재 DB 복사, 대상 폴더의 기존 DB 사용, 빈 DB 생성 중에서 선택합니다.
 - 복사는 SQLite 백업 API와 무결성 검사를 사용하며 원본을 유지합니다. 대상 DB가 있으면 복사·빈 DB 생성은 거절합니다.
@@ -113,6 +124,14 @@ dotnet run --project checks/Checks.csproj -c Release -- --create-sample-db D:\Dy
 
 `Data\TestDiary.db`, 독립적인 `settings.json`, 사용 방법 `SAMPLE.md`를 생성합니다. 샘플에는 32행, 날짜형 2개를 포함한 활성 항목 6개, 값이 보존된 비활성 항목 1개, 수정 이력 2건, 호환 조회용 기존 `TestRecords` 1행이 들어 있습니다. 날짜 범위는 생성한 달을 기준으로 정합니다. 실제 사용자 설정은 변경하지 않으며, 샘플 DB를 사용하려면 앱 설정에서 해당 `Data` 폴더와 **기존 DB 사용**을 선택합니다.
 
-실행 파일: `bin/Release/net10.0-windows/Dynamo.exe` (같은 폴더의 DLL 및 설정 파일과 함께 사용). Python 설치는 필요하지 않습니다. 실행 PC에 .NET 10 Desktop Runtime이 필요합니다.
+개발 빌드 실행 파일은 `bin/Release/net10.0-windows/Dynamo.exe`이며 같은 폴더의 DLL 및 .NET 10 Desktop Runtime이 필요합니다.
+
+다른 Windows 64비트 PC에 전달할 때는 Release 배포 프로필을 사용합니다.
+
+```powershell
+dotnet publish Dynamo.csproj -c Release -p:PublishProfile=WindowsX64
+```
+
+`publish/DynaMate-<Version>-win-x64/DynaMate.exe` 하나에 .NET 런타임과 SQLite 네이티브 라이브러리를 포함합니다. Trim은 사용하지 않으며 기존 Debug 설정은 유지합니다. DB와 사용자 설정은 배포 파일에 포함하지 않습니다. `Publish-Release.ps1`로 게시 및 파일 목록을 검사할 수 있으며, 자세한 배포 방법과 대상 PC 점검표는 [DEPLOYMENT.md](DEPLOYMENT.md)를 참고하세요.
 
 `Calculator.cs`는 계산/환산 로직, `units.json`은 원본에서 가져온 단위 계수, `MainWindow.xaml`과 `MainWindow.xaml.cs`는 화면과 상호작용입니다. WPF 기본 컨트롤 특성에 따라 PySide6와 일부 테두리, 드롭다운, 창 크기 측정은 차이가 있습니다.
