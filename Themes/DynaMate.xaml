@@ -213,6 +213,20 @@
   <Setter Property="ScrollViewer.CanContentScroll" Value="True"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
   <Setter Property="RowDetailsVisibilityMode" Value="Collapsed"/>
  </Style>
+ <!-- 열 머리글 템플릿: 머리글마다 새 요소를 만들어 열 가상화 중에도 제목이 사라지지 않는다 -->
+ <DataTemplate x:Key="FieldHeaderTemplate">
+  <StackPanel Orientation="Horizontal">
+   <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+   <TextBlock Text="*" Margin="4,0,0,0" VerticalAlignment="Center" ToolTip="필수 입력 항목" Visibility="{Binding RequiredVisibility}"/>
+  </StackPanel>
+ </DataTemplate>
+ <DataTemplate x:Key="FilterHeaderTemplate">
+  <DockPanel LastChildFill="True">
+   <Button DockPanel.Dock="Right" Content="{Binding FilterGlyph}" ToolTip="{Binding FilterToolTip}" Foreground="{Binding FilterBrush}" Padding="4,1" Margin="6,0,0,0" MinHeight="0" MinWidth="0"/>
+   <TextBlock DockPanel.Dock="Right" Text="{Binding SortGlyph}" Visibility="{Binding SortVisibility}" Margin="4,0,0,0" VerticalAlignment="Center"/>
+   <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+  </DockPanel>
+ </DataTemplate>
  <Style TargetType="DataGridColumnHeader">
   <Setter Property="Background" Value="{DynamicResource TableHeaderBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="8,6"/>

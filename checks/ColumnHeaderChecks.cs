@@ -76,7 +76,7 @@ static class ColumnHeaderChecks
             tabs.SelectedIndex=1;query.ExecuteQuery(fields[0].Id,new(2026,1,1),new(2026,1,31));Layout(window);CheckNames(queryGrid,fields);
             Preview(window,"headers-query.png");
             Assert(Dump(db)==dataBefore,"Header rendering does not change data or history");
-            var filterButton=Children<Button>((DependencyObject)Column(queryGrid,fields[1]).Header).Single();
+            var filterButton=Children<Button>(Children<DataGridColumnHeader>(queryGrid).Single(h=>ReferenceEquals(h.Column,Column(queryGrid,fields[1])))).Single();
             Assert((string)filterButton.ToolTip=="PID_Set(P) 컬럼 필터","Filter button uses literal display name");
             filterButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Layout(window);
             var menus=PresentationSource.CurrentSources.Cast<PresentationSource>().Where(s=>s.RootVisual is not null).SelectMany(s=>Children<ContextMenu>(s.RootVisual)).ToList();

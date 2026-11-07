@@ -114,14 +114,7 @@ public partial class DiaryView : UserControl, IDisposable
         UiTheme.StyleColumn(idColumn, FieldKind.Number); DiaryGrid.Columns.Add(idColumn);
         foreach (var field in Model!.ActiveFields)
         {
-            var column = FieldEditors.CreateColumn(field);
-            if (field.IsRequired)
-            {
-                var header = new StackPanel { Orientation = Orientation.Horizontal };
-                header.Children.Add(FieldEditors.HeaderLabel(field.Name));
-                header.Children.Add(new TextBlock { Text = "*", Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "필수 입력 항목" });
-                column.Header = header;
-            }
+            var column = FieldEditors.CreateColumn(field); // 이름과 필수(*) 표시는 FieldHeaderTemplate이 그린다.
             column.Width = DataGridLength.Auto; column.SortMemberPath = field.ColumnName;
             DiaryGrid.Columns.Add(column);
         }

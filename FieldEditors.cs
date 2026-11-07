@@ -8,8 +8,6 @@ namespace Dynamo;
 
 public static class FieldEditors
 {
-    // String headers become AccessText in WPF and consume underscores. Names are literal text.
-    public static TextBlock HeaderLabel(string displayName) => new() { Text = displayName, VerticalAlignment = VerticalAlignment.Center };
     static Binding BindingFor(FieldDefinition field, IValueConverter? converter = null)
     {
         var binding = new Binding("[" + field.ColumnName + "]") { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.LostFocus,
@@ -47,7 +45,9 @@ public static class FieldEditors
             UiTheme.StyleColumn(bound, field.Kind); column = bound;
         }
         column.SortMemberPath = field.ColumnName;
-        column.Header = HeaderLabel(field.Name);
+        // 문자열 머리글은 밑줄이 접근키로 바뀌고, 화면 요소 머리글은 열 가상화 중 사라질 수 있으므로 데이터+템플릿을 쓴다.
+        column.Header = new FieldHeader(field.Name, field.IsRequired);
+        column.HeaderTemplate = (DataTemplate)Application.Current.FindResource("FieldHeaderTemplate");
         var style = new Style(typeof(DataGridCell), (Style)Application.Current.FindResource(typeof(DataGridCell)));
         AddErrorPresentation(style, field); column.CellStyle = style; return column;
     }

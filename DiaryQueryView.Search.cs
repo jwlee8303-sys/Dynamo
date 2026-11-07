@@ -209,19 +209,15 @@ public partial class DiaryQueryView
         column.SortDirection = sortField == id ? sortDescending ? ListSortDirection.Descending : ListSortDirection.Ascending : null;
         string name = field?.Name ?? "Id";
         var filterField = field ?? new FieldDefinition(0, name, FieldKind.Number, 0, true, false, "");
-        var header = new DockPanel { LastChildFill = true };
-        var button = new Button { Content = columnFilters.ContainsKey(id) ? "▼●" : "▽", ToolTip = name + " 컬럼 필터",
-            Padding = new Thickness(4, 1, 4, 1), Margin = new Thickness(6, 0, 0, 0), MinHeight = 0, MinWidth = 0 };
-        button.Foreground = UiTheme.Brush(columnFilters.ContainsKey(id) ? "TextBrush" : "MutedBrush");
-        button.Click += (_, e) => { e.Handled = true; ShowColumnFilter(filterField, button); };
-        DockPanel.SetDock(button, Dock.Right); header.Children.Add(button);
-        if (sortField == id)
-        {
-            var direction = new TextBlock { Text = sortDescending ? "↓" : "↑", Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(direction, Dock.Right); header.Children.Add(direction);
-        }
-        header.Children.Add(FieldEditors.HeaderLabel(name));
-        column.Header = header;
+        // 필터 버튼 클릭은 HeaderFilterClick에서 처리한다(템플릿이 만든 버튼이므로 여기서 직접 연결하지 않는다).
+        column.Header = new FilterHeader(name, filterField, columnFilters.ContainsKey(id), sortField == id ? sortDescending ? "↓" : "↑" : null);
+        column.HeaderTemplate = (DataTemplate)FindResource("FilterHeaderTemplate");
+    }
+    // 머리글 템플릿의 필터 버튼 클릭. 처리 완료로 표시해 열 정렬이 함께 실행되지 않게 한다.
+    void HeaderFilterClick(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is not Button { DataContext: FilterHeader header } button) return;
+        e.Handled = true; ShowColumnFilter(header.Field, button);
     }
     public void SetColumnFilter(DiaryFilter filter)
     {

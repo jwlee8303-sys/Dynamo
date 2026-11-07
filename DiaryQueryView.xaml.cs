@@ -33,6 +33,8 @@ public partial class DiaryQueryView : UserControl, IDisposable
     public DiaryQueryView()
     {
         InitializeComponent();
+        GridHorizontalScroll.Enable(QueryGrid); // 열이 많으면 Shift+휠로도 가로 이동
+        QueryGrid.AddHandler(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, new RoutedEventHandler(HeaderFilterClick));
         columnAutoFit = new(QueryGrid, () => !queryLoading);
         QueryGrid.Columns.CollectionChanged += (_, _) => TrackVisibleColumnCount();
         Loaded += (_, _) => StartColumnCounting();

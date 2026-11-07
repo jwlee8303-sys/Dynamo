@@ -87,6 +87,7 @@ static class Checks
         QuerySearchChecks.Run();
         GridSizingChecks.Run();
         ColumnHeaderChecks.Run();
+        HeaderVirtualizationChecks.Run();
         FieldDeletionChecks.Run();
         ValidationChecks.Run();
         FieldManagerChecks.Run();
