@@ -18,7 +18,7 @@ public static class Calculator
             return decimal.Round(number, places, MidpointRounding.AwayFromZero).ToString("N" + places, CultureInfo.InvariantCulture);
         return Math.Round(value, places, MidpointRounding.AwayFromZero).ToString("N" + places, CultureInfo.InvariantCulture);
     }
-    public static double Convert(string category, double number, string source, string target)
+    public static double Convert(string category, double number, string source, string target, double diameterMeters = double.NaN)
     {
         if (!double.IsFinite(number)) throw new ArgumentException("유한한 숫자를 입력해 주세요.");
         double result;
@@ -28,6 +28,16 @@ public static class Calculator
             if (c < -273.15 - 1e-10) throw new ArgumentException("절대영도보다 낮은 온도입니다.");
             c = Math.Max(c, -273.15);
             result = target == "°C" ? c : target == "°F" ? c * 1.8 + 32 : c + 273.15;
+        }
+        else if (category == "speed" && (source == "RPM" || target == "RPM"))
+        {
+            if (source == target) return number;
+            if (!double.IsFinite(diameterMeters) || diameterMeters <= 0)
+                throw new ArgumentException("선속도 지름에 0보다 큰 유한한 값을 입력해 주세요.");
+            double metersPerSecondPerRpm = (Math.PI / 60) * diameterMeters;
+            result = source == "RPM"
+                ? number * (metersPerSecondPerRpm / Conversions["speed"][target])
+                : number * (Conversions["speed"][source] / metersPerSecondPerRpm);
         }
         else result = number * (Conversions[category][source] / Conversions[category][target]);
         if (!double.IsFinite(result)) throw new ArgumentException("계산 가능한 숫자 범위를 벗어났습니다.");

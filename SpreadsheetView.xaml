@@ -1,20 +1,14 @@
-﻿<UserControl x:Class="Dynamo.SpreadsheetView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
- <DockPanel Margin="16">
-  <StackPanel DockPanel.Dock="Top">
-   <DockPanel Margin="0,0,0,8">
-    <Button DockPanel.Dock="Right" Content="엑셀로 내보내기…" Click="ExportClick"/>
-    <TextBlock Text="엑셀시트" Style="{DynamicResource PageTitleStyle}"/>
-   </DockPanel>
-   <DockPanel Margin="0,0,0,8">
-    <TextBlock x:Name="Address" Width="48" VerticalAlignment="Center"/>
-    <Button DockPanel.Dock="Right" Content="입력" Click="ApplyClick" Margin="8,0,0,0"/>
-    <TextBox x:Name="Formula" AutomationProperties.Name="값 또는 수식" PreviewKeyDown="FormulaKey"/>
-   </DockPanel>
-   <TextBlock Text="셀을 선택하고 값이나 수식을 입력하세요. 예: =SUM(A1:A10)" Margin="0,0,0,8"/>
-  </StackPanel>
-  <DataGrid x:Name="Cells" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
-    SelectionUnit="Cell" HeadersVisibility="All" CanUserReorderColumns="False" CanUserSortColumns="False"
-    CanUserAddRows="False" CurrentCellChanged="CellChanged" LoadingRow="LoadingRow"
-    MouseDoubleClick="EditCell" PreviewTextInput="StartTyping" PreviewKeyDown="GridKey"/>
+<UserControl x:Class="Dynamo.SpreadsheetView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:rg="clr-namespace:unvell.ReoGrid;assembly=unvell.ReoGrid">
+ <DockPanel Margin="12">
+  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+   <Button DockPanel.Dock="Right" Content="엑셀로 내보내기…" Click="ExportClick" Margin="8,0,0,0"/>
+   <TextBlock x:Name="Address" Width="76" VerticalAlignment="Center" Text="A1"/>
+   <TextBox x:Name="Formula" AutomationProperties.Name="값 또는 수식" VerticalContentAlignment="Center"
+            PreviewKeyDown="FormulaKey" LostKeyboardFocus="FormulaLostFocus"/>
+  </DockPanel>
+  <rg:ReoGridControl x:Name="GridEditor" PreviewKeyDown="SheetKey" PreviewMouseDown="BeginReference" MouseUp="FinishReference"/>
  </DockPanel>
 </UserControl>

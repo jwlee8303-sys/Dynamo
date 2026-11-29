@@ -12,11 +12,13 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="units.json" />
+    <EmbeddedResource Include="ReoGrid-LICENSE.txt" />
     <Compile Remove="checks\**\*.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.1" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
+    <PackageReference Include="unvell.ReoGridWPF.dll" Version="3.3.0" />
   </ItemGroup>
 
 </Project>

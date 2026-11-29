@@ -58,6 +58,13 @@ static class Checks
         }
         foreach (var (category, options) in Calculator.Conversions) foreach (var source in options.Keys) foreach (var target in options.Keys)
         { var result = Calculator.Convert(category, 123.45, source, target); Equal(Calculator.Convert(category, result, target, source), 123.45); }
+        foreach (var unit in Calculator.Conversions["speed"].Keys)
+        {
+            double expected = Math.PI / Calculator.Conversions["speed"][unit];
+            Equal(Calculator.Convert("speed", 60, "RPM", unit, 1), expected);
+            Equal(Calculator.Convert("speed", expected, unit, "RPM", 1), 60);
+        }
+        Equal(Calculator.Convert("speed", 30, "RPM", "RPM"), 30);
         Equal(Calculator.Convert("temperature", 0, "°C", "°F"), 32);
         Equal(Calculator.Convert("pressure", 1, "MPa", "psi"), 145.03773773021683);
         try { Calculator.Convert("temperature", -274, "°C", "K"); throw new Exception("Absolute zero accepted"); } catch (ArgumentException) { count++; }
@@ -95,6 +102,7 @@ static class Checks
         FieldManagerChecks.Run();
         HistoryChecks.Run();
         var window = new MainWindow(false); window.Show(); window.UpdateLayout();
+        CheckSpeedCard(window);
         var appAssembly = typeof(MainWindow).Assembly;
         var informationalVersion = appAssembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
         if (!Version.TryParse(informationalVersion, out var parsedVersion) || parsedVersion.Build < 0 || parsedVersion.Revision >= 0)
@@ -114,5 +122,37 @@ static class Checks
         foreach (var key in reference.Keys) { typeof(MainWindow).GetMethod("ToggleGuide", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [key]); window.UpdateLayout(); }
         window.Close();
         Console.WriteLine($"PASS: {count} numeric checks, rounding, WPF creation, chained UI calculation, all formula guides.");
+    }
+    static void CheckSpeedCard(MainWindow window)
+    {
+        var cards = (StackPanel)window.FindName("ConversionCards");
+        var grid = (Grid)((Border)cards.Children[0]).Child;
+        var heading = grid.Children.OfType<StackPanel>().Single();
+        var diameter = heading.Children.OfType<TextBox>().Single();
+        var unit = heading.Children.OfType<ComboBox>().Single();
+        if (diameter.Text != "120" || (string)unit.SelectedItem != "in") throw new Exception("Default RPM diameter");
+        T Field<T>(int row, int col) where T : FrameworkElement =>
+            grid.Children.OfType<T>().Single(c => Grid.GetRow(c) == row && Grid.GetColumn(c) == col);
+        Field<ComboBox>(1, 1).SelectedItem = "RPM";
+        Field<ComboBox>(2, 1).SelectedItem = "m/s";
+        Field<ComboBox>(2, 4).SelectedItem = "RPM";
+        Field<TextBox>(1, 0).Text = "60";
+        Field<TextBox>(2, 0).Text = Math.PI.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        var forward = Field<TextBox>(1, 3);
+        var reverse = Field<TextBox>(2, 3);
+        var defaultSpeed = forward.Text;
+        unit.SelectedItem = "m";
+        diameter.Text = "3.048";
+        if (forward.Text != defaultSpeed) throw new Exception("Equivalent diameter units");
+        diameter.Text = "1";
+        if (forward.Text != "3.14" || reverse.Text != "60.00") throw new Exception("Live RPM conversion");
+        foreach (string invalid in new[] { "", "0", "-1", "NaN" })
+        {
+            diameter.Text = invalid;
+            if (forward.Text != "입력 확인" || reverse.Text != "입력 확인") throw new Exception("Invalid RPM diameter");
+        }
+        Field<ComboBox>(1, 1).SelectedItem = "km/h";
+        Field<TextBox>(1, 0).Text = "36";
+        if (forward.Text != "10.00") throw new Exception("Linear speed depends on diameter");
     }
 }

@@ -111,21 +111,51 @@ public partial class MainWindow : Window
             var grid = new Grid();
             foreach (var width in new[] { new GridLength(1, GridUnitType.Star), new GridLength(115), new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(115) }) grid.ColumnDefinitions.Add(new() { Width = width });
             for (int n = 0; n < 3; n++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("TextBrush") }; Add(grid, heading, 0, 0); Grid.SetColumnSpan(heading, 5);
+            var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("TextBrush"), VerticalAlignment = VerticalAlignment.Center };
+            FrameworkElement header = heading;
+            TextBox? diameter = null;
+            ComboBox? diameterUnit = null;
+            IEnumerable<string> options = Calculator.Conversions[category].Keys;
+            if (category == "speed")
+            {
+                options = options.Append("RPM").ToArray();
+                var panel = new StackPanel { Orientation = Orientation.Horizontal };
+                diameter = new TextBox { Text = "120", Width = 74, TextAlignment = TextAlignment.Right };
+                diameterUnit = new ComboBox { ItemsSource = Calculator.Conversions["length"].Keys, SelectedItem = "in", Width = 74, Margin = new Thickness(4, 0, 0, 0) };
+                System.Windows.Automation.AutomationProperties.SetName(diameter, "선속도 지름");
+                System.Windows.Automation.AutomationProperties.SetName(diameterUnit, "지름 단위");
+                panel.Children.Add(heading);
+                panel.Children.Add(new TextBlock { Text = " (선속도 지름: ", VerticalAlignment = VerticalAlignment.Center });
+                panel.Children.Add(diameter);
+                panel.Children.Add(diameterUnit);
+                panel.Children.Add(new TextBlock { Text = ")", VerticalAlignment = VerticalAlignment.Center });
+                header = panel;
+            }
+            Add(grid, header, 0, 0); Grid.SetColumnSpan(header, 5);
             int row = 1;
             foreach (var pair in Calculator.Defaults[category])
             {
                 var input = new TextBox { TextAlignment = TextAlignment.Right }; var output = new TextBox { IsReadOnly = true, Background = Brush("ResultBrush"), Foreground = Brush("ResultTextBrush"), FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Right };
-                var source = new ComboBox { ItemsSource = Calculator.Conversions[category].Keys, SelectedItem = pair[0] };
-                var target = new ComboBox { ItemsSource = Calculator.Conversions[category].Keys, SelectedItem = pair[1] };
+                var source = new ComboBox { ItemsSource = options, SelectedItem = pair[0] };
+                var target = new ComboBox { ItemsSource = options, SelectedItem = pair[1] };
                 void Update()
                 {
                     output.Clear(); output.ToolTip = null;
                     if (string.IsNullOrWhiteSpace(input.Text)) return;
-                    try { if (!Calculator.TryNumber(input.Text, out var number)) throw new ArgumentException("올바른 유한한 숫자를 입력해 주세요."); output.Text = Calculator.Format(Calculator.Convert(category, number, (string)source.SelectedItem, (string)target.SelectedItem), ConversionDecimals.Value); }
+                    try
+                    {
+                        if (!Calculator.TryNumber(input.Text, out var number)) throw new ArgumentException("올바른 유한한 숫자를 입력해 주세요.");
+                        double meters = double.NaN;
+                        if (diameter != null && diameterUnit?.SelectedItem is string unit && Calculator.TryNumber(diameter.Text, out var size))
+                            meters = size * Calculator.Conversions["length"][unit];
+                        var converted = Calculator.Convert(category, number, (string)source.SelectedItem, (string)target.SelectedItem, meters);
+                        output.Text = Calculator.Format(converted, ConversionDecimals.Value);
+                    }
                     catch (ArgumentException error) { output.Text = "입력 확인"; output.ToolTip = error.Message; }
                 }
                 input.TextChanged += (_, _) => Update(); source.SelectionChanged += (_, _) => Update(); target.SelectionChanged += (_, _) => Update(); conversionUpdates.Add(Update);
+                if (diameter != null) diameter.TextChanged += (_, _) => Update();
+                if (diameterUnit != null) diameterUnit.SelectionChanged += (_, _) => Update();
                 Add(grid, input, row, 0); Add(grid, source, row, 1); Add(grid, new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center }, row, 2); Add(grid, output, row, 3); Add(grid, target, row++, 4);
             }
             ConversionCards.Children.Add(new Border { Child = grid, Background = Brush("SurfaceBrush"), BorderBrush = Brush("LineBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 2), Margin = new Thickness(0, 0, 0, 12) });
