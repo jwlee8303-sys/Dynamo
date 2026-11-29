@@ -25,6 +25,7 @@
    <TabItem Header="시험일지 작성"><local:DiaryView x:Name="DiaryEditor"/></TabItem>
    <TabItem x:Name="QueryTab" Header="시험일지 조회"><local:DiaryQueryView x:Name="DiaryQuery"/></TabItem>
    <TabItem x:Name="HistoryTab" Header="장비이력"><local:EquipmentHistoryView x:Name="EquipmentHistory"/></TabItem>
+   <TabItem Header="엑셀시트"><local:SpreadsheetView x:Name="Spreadsheet"/></TabItem>
    <TabItem Header="설정">
     <DockPanel>
      <Border DockPanel.Dock="Bottom" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="28,12">
@@ -33,6 +34,15 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
      <StackPanel Margin="28,24">
       <TextBlock Text="설정" Style="{DynamicResource PageTitleStyle}"/>
+      <Border Style="{DynamicResource CardStyle}" Margin="0,0,0,16"><StackPanel>
+       <TextBlock Text="프로그램 업데이트" Style="{DynamicResource SectionTitleStyle}"/>
+       <TextBlock Text="{Binding Text, ElementName=ApplicationVersionLabel}" Margin="0,8"/>
+       <StackPanel Orientation="Horizontal">
+        <Button x:Name="CheckUpdateButton" Content="업데이트 확인" Click="CheckUpdates"/>
+        <Button x:Name="DownloadUpdateButton" Content="포터블 EXE 다운로드" Click="DownloadUpdate" Visibility="Collapsed" Margin="8,0,0,0"/>
+       </StackPanel>
+       <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" Margin="0,6,0,0"/>
+      </StackPanel></Border>
       <Border Style="{DynamicResource CardStyle}" Margin="0,0,0,16"><StackPanel>
        <TextBlock Text="데이터 수정 권한" Style="{DynamicResource SectionTitleStyle}" Margin="0,0,0,12"/>
        <CheckBox x:Name="AllowQueryEditingOption" Content="시험일지 조회 데이터 수정 허용" Click="ChangeQueryEditing" Margin="0,0,0,8"/>

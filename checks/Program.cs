@@ -64,6 +64,7 @@ static class Checks
         if (Calculator.Format(1.005, 2) != "1.01" || Calculator.Format(-1.005, 2) != "-1.01") throw new Exception("Rounding");
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Dynamo;component/Themes/DynaMate.xaml", UriKind.Relative) });
+        if (args.Length > 0 && args[0] == "--spreadsheet-checks") { SpreadsheetChecks.Run(); return; }
         if (args.Length > 0 && args[0] == "--query-search-checks") { QuerySearchChecks.Run(); return; }
         if (args.Length > 0 && args[0] == "--grid-sizing-checks") { GridSizingChecks.Run(); return; }
         if (args.Length > 0 && args[0] == "--column-header-checks") { ColumnHeaderChecks.Run(); return; }
@@ -80,6 +81,7 @@ static class Checks
         if (down.IsEnabled) throw new Exception("Lower bound button enabled");
         spinner.Value = 99; Equal(spinner.Value, 4);
         spinner.Value = -1; Equal(spinner.Value, 0);
+        SpreadsheetChecks.Run();
         DatabaseChecks.Run();
         DiaryChecks.Run();
         EntryChecks.Run();

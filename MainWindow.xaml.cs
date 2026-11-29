@@ -41,11 +41,12 @@ public partial class MainWindow : Window
         pulse.Tick += (_, _) => Highlight();
         SizeChanged += (_, _) => WindowSize.Text = $"{ActualWidth:0} × {ActualHeight:0} px";
         PreviewMouseDown += (_, e) => { if (e.OriginalSource is DependencyObject d) { while (d != null) { if (d is FrameworkElement f && f.Tag is string s && keys.Contains(s)) return; d = VisualTreeHelper.GetParent(d); } ClearGuide(); } };
+        Closed += (_, _) => Spreadsheet.Dispose();
         Closed += (_, _) => pulse.Stop();
         Closed += (_, _) => DiaryEditor.Dispose();
         Closed += (_, _) => DiaryQuery.Dispose();
         Closed += (_, _) => EquipmentHistory.Dispose();
-        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave()) e.Cancel = true; };
+        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave() || !Spreadsheet.ConfirmClose()) e.Cancel = true; };
         if (initializeDatabase) Loaded += InitializeDatabase;
     }
     static void Add(Grid grid, UIElement item, int row, int col)
