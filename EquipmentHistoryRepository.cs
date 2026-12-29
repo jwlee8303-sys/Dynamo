@@ -86,6 +86,7 @@ public sealed class EquipmentHistoryRepository(DatabaseManager database)
     // 새로 첨부한 이미지는 DB에 반영하기 직전에 photo 폴더로 복사한다. DB 저장이 실패하면 이번에 복사한 파일은 지운다.
     public long Save(long? id, DateTime date, string content, IReadOnlyList<HistoryImageInput> images)
     {
+        if (date == default) throw new ArgumentException("일자를 선택해 주세요.");
         content ??= "";
         if (string.IsNullOrWhiteSpace(content) && images.Count == 0) throw new ArgumentException("내용을 입력하거나 이미지를 첨부해 주세요.");
         string day = date.ToString(DateFormat, CultureInfo.InvariantCulture);

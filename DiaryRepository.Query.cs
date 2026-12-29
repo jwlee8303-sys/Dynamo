@@ -72,13 +72,18 @@ public sealed partial class DiaryRepository
         foreach (var row in changed)
         {
             if (!Equals(row["_id"], row["_id", DataRowVersion.Original])) throw new InvalidOperationException("기록 ID는 변경할 수 없습니다.");
-            foreach (var field in result.Fields)
+            int rowNumber = result.Table.Rows.IndexOf(row) + 1;
+            var normalized = new string[result.Fields.Count];
+            for (int i = 0; i < result.Fields.Count; i++)
             {
+                var field = result.Fields[i];
                 string value;
                 try { value = DiaryValue.Normalize(field, row[field.ColumnName]); }
-                catch (ArgumentException error) { throw new ArgumentException($"{result.Table.Rows.IndexOf(row) + 1}행: {error.Message}"); }
+                catch (ArgumentException error) { throw new ArgumentException($"{rowNumber}행: {error.Message}"); }
+                normalized[i] = value;
                 if (DiaryQueryResult.CellChanged(row, field.ColumnName)) changes.Add((row, field, value));
             }
+            EnsureRowHasDate(rowNumber, result.Fields, normalized);
         }
         // Match ChangeFolder's lock ordering: DB operation first, settings permission second.
         int count = database.Execute(c => settings.WithQueryEditPermission(() =>

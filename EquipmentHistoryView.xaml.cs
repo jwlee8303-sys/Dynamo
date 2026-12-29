@@ -66,6 +66,8 @@ public partial class EquipmentHistoryView : UserControl, IDisposable
     int generation;
     public Task LoadingTask { get; private set; } = Task.CompletedTask;
     public Task OperationTask { get; private set; } = Task.CompletedTask;
+    public Func<string, PendingChangesChoice>? LeavePrompt { get; set; }
+    public Func<string, bool>? DiscardOnSaveFailurePrompt { get; set; }
     public bool IsDirty => dirty;
 
     public EquipmentHistoryView()
@@ -216,14 +218,15 @@ public partial class EquipmentHistoryView : UserControl, IDisposable
     }
 
     // 저장하지 않은 변경이 있으면 저장·버리기·취소를 묻는다. false면 이동·종료를 취소해야 한다.
-    public bool ConfirmLeave()
+    public bool ConfirmLeave(string? reason = null)
     {
         if (saving) return false;
         if (!dirty || repository is null) return true;
-        var answer = MessageBox.Show(Window.GetWindow(this), "저장하지 않은 장비이력 변경 내용이 있습니다. 저장하시겠습니까?\n아니요: 변경 내용을 버리고 계속합니다.",
-            "장비이력 변경 내용", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-        if (answer == MessageBoxResult.Cancel) return false;
-        if (answer == MessageBoxResult.No) { RevertEditor(); return true; }
+        bool closing = string.Equals(reason, "프로그램을 종료합니다.", StringComparison.Ordinal);
+        string promptReason = reason ?? "저장하지 않은 장비이력 변경 내용이 있습니다.";
+        var choice = LeavePrompt?.Invoke(promptReason) ?? PromptLeave(promptReason, closing);
+        if (choice == PendingChangesChoice.Cancel) return false;
+        if (choice == PendingChangesChoice.Discard) { RevertEditor(); return true; }
         try
         {
             var (date, content, inputs) = ReadEditor();
@@ -235,10 +238,44 @@ public partial class EquipmentHistoryView : UserControl, IDisposable
             if (result.FirstOrDefault(entry => entry.Id == saved) is { } savedEntry) ShowEntry(savedEntry); else ResetEditor();
             return true;
         }
-        catch (Exception error) { ShowError(error); return false; }
+        catch (Exception error)
+        {
+            Status = error.Message;
+            bool discard = DiscardOnSaveFailurePrompt?.Invoke(error.Message) ??
+                MessageBox.Show(Window.GetWindow(this),
+                    $"{error.Message}\n\n저장하지 않고 미저장 변경 내용을 버린 채 {(closing ? "강제 종료" : "계속")}하시겠습니까?",
+                    "장비이력 저장 실패", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!discard) return false;
+            RevertEditor();
+            return true;
+        }
+    }
+    PendingChangesChoice PromptLeave(string reason, bool closing)
+    {
+        var choice = PendingChangesChoice.Cancel;
+        var dialog = new Window { Owner = Window.GetWindow(this), Title = "장비이력 변경 내용", Width = 500, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(new TextBlock { Text = $"{reason}\n저장하지 않은 변경 내용을 어떻게 처리할까요?", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) });
+        var options = closing
+            ? new[] { ("저장 후 종료", PendingChangesChoice.Save), ("저장하지 않고 강제 종료", PendingChangesChoice.Discard), ("돌아가기 (종료 취소)", PendingChangesChoice.Cancel) }
+            : new[] { ("저장 후 계속", PendingChangesChoice.Save), ("저장하지 않고 버리고 계속", PendingChangesChoice.Discard), ("돌아가기 (작업 취소)", PendingChangesChoice.Cancel) };
+        foreach (var (label, value) in options)
+        {
+            var button = new Button { Content = label, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(12, 8, 12, 8) };
+            if (value == PendingChangesChoice.Save) button.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
+            else if (value == PendingChangesChoice.Discard) button.SetResourceReference(StyleProperty, "DangerButtonStyle");
+            button.Click += (_, _) => { choice = value; dialog.DialogResult = true; }; panel.Children.Add(button);
+        }
+        dialog.Content = panel; dialog.ShowDialog(); return choice;
     }
     (DateTime Date, string Content, List<HistoryImageInput> Images) ReadEditor()
     {
+        if (EntryDate.IsLoaded)
+        {
+            if (string.IsNullOrWhiteSpace(EntryDate.Text)) throw new ArgumentException("일자를 선택해 주세요.");
+            if (!DateTime.TryParse(EntryDate.Text, CultureInfo.CurrentCulture, DateTimeStyles.None, out _))
+                throw new ArgumentException("유효한 날짜를 입력해 주세요.");
+        }
         if (EntryDate.SelectedDate is not DateTime date) throw new ArgumentException("일자를 선택해 주세요.");
         return (date.Date, ContentBox.Text, images.Select(i => new HistoryImageInput(i.StoredName, i.SourcePath)).ToList());
     }

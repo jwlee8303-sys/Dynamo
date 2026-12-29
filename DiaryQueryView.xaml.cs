@@ -29,6 +29,7 @@ public partial class DiaryQueryView : UserControl, IDisposable
     public DiaryQueryViewModel? Model { get; private set; }
     // The same decision path is used by controls and integration tests.
     public Func<string, int, PendingChangesChoice>? PendingChangesPrompt { get; set; }
+    public Func<string, bool>? DiscardOnSaveFailurePrompt { get; set; }
     public Func<int, bool>? SaveConfirmation { get; set; }
     public DiaryQueryView()
     {
@@ -149,9 +150,10 @@ public partial class DiaryQueryView : UserControl, IDisposable
         var id = new DataGridTextColumn { Header = "Id", Binding = new Binding("[_id]"), SortMemberPath = "_id", IsReadOnly = true, Width = DataGridLength.Auto, Visibility = hidden.Contains(0) ? Visibility.Collapsed : Visibility.Visible };
         UiTheme.StyleColumn(id, FieldKind.Number);
         QueryGrid.Columns.Add(id); columnFields[id] = null;
+        var dateFields = Model.Result.Fields.Where(f => f.Kind == FieldKind.Date).ToList();
         foreach (var field in Model.Result.Fields)
         {
-            var column = FieldEditors.CreateColumn(field);
+            var column = FieldEditors.CreateColumn(field, dateFields);
             column.Width = DataGridLength.Auto; column.Visibility = hidden.Contains(field.Id) ? Visibility.Collapsed : Visibility.Visible;
             var style = new Style(typeof(DataGridCell), column.CellStyle);
             var highlight = new DataTrigger { Value = true };
@@ -160,7 +162,7 @@ public partial class DiaryQueryView : UserControl, IDisposable
             multi.Bindings.Add(new Binding()); multi.Bindings.Add(new Binding("[" + field.ColumnName + "]"));
             highlight.Binding = multi; highlight.Setters.Add(new Setter(DataGridCell.BackgroundProperty, UiTheme.Brush("ModifiedCellBrush")));
             highlight.Setters.Add(new Setter(DataGridCell.ForegroundProperty, UiTheme.Brush("TextBrush"))); style.Triggers.Add(highlight); column.CellStyle = style;
-            FieldEditors.AddErrorPresentation(style, field);
+            FieldEditors.AddErrorPresentation(style, field, dateFields);
             QueryGrid.Columns.Add(column); columnFields[column] = field;
         }
         foreach (var (column, field) in columnFields)
@@ -292,9 +294,37 @@ public partial class DiaryQueryView : UserControl, IDisposable
     {
         bool committed = Commit();
         if (committed && Model?.IsDirty != true) return true;
+        bool closing = string.Equals(reason, "프로그램을 종료합니다.", StringComparison.Ordinal);
         var choice = PendingChangesPrompt?.Invoke(reason, Math.Max(1, Model?.ChangedRowCount ?? 0)) ?? Prompt(reason, Math.Max(1, Model?.ChangedRowCount ?? 0));
         if (choice == PendingChangesChoice.Cancel) return false;
-        if (choice == PendingChangesChoice.Save) return SaveWithConfirmation(true);
+        if (choice == PendingChangesChoice.Save)
+        {
+            string? errorMessage = null;
+            if (!committed) errorMessage = "편집 중인 셀의 입력 오류가 있어 저장할 수 없습니다.";
+            else
+            {
+                try
+                {
+                    int count = Model!.Save();
+                    statisticsKey = null;
+                    if (lastApplied is not null) ScheduleQuery(false, force: true);
+                    Model.Status = $"{count}행의 변경 내용과 수정 이력을 저장했습니다.";
+                    return true;
+                }
+                catch (Exception error) { errorMessage = error.Message; }
+            }
+            if (Model is not null) Model.Status = errorMessage;
+            if (PendingChangesPrompt is not null && DiscardOnSaveFailurePrompt is null)
+            {
+                ShowError(new InvalidOperationException(errorMessage));
+                return false;
+            }
+            bool discard = DiscardOnSaveFailurePrompt?.Invoke(errorMessage) ??
+                MessageBox.Show(Window.GetWindow(this),
+                    $"{errorMessage}\n\n저장하지 않고 수정 내용을 버린 채 {(closing ? "강제 종료" : "계속")}하시겠습니까?",
+                    "시험일지 조회 저장 실패", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (!discard) return false;
+        }
         QueryGrid.CancelEdit(DataGridEditingUnit.Cell); QueryGrid.CancelEdit(DataGridEditingUnit.Row); Model?.Discard(); QueryGrid.Items.Refresh(); return true;
     }
     public bool TrySetEditingAllowed(bool allowed)
@@ -305,10 +335,14 @@ public partial class DiaryQueryView : UserControl, IDisposable
     PendingChangesChoice Prompt(string reason, int count)
     {
         var choice = PendingChangesChoice.Cancel;
+        bool closing = string.Equals(reason, "프로그램을 종료합니다.", StringComparison.Ordinal);
         var dialog = new Window { Owner = Window.GetWindow(this), Title = "미저장 변경사항", Width = 500, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
         var panel = new StackPanel { Margin = new Thickness(20) };
         panel.Children.Add(new TextBlock { Text = $"{reason}\n수정 중인 {count}행을 어떻게 처리할까요?", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) });
-        foreach (var (label, value) in new[] { ("저장 후 계속", PendingChangesChoice.Save), ("변경 취소 후 계속", PendingChangesChoice.Discard), ("돌아가기 (작업 취소)", PendingChangesChoice.Cancel) })
+        var options = closing
+            ? new[] { ("저장 후 종료", PendingChangesChoice.Save), ("저장하지 않고 강제 종료", PendingChangesChoice.Discard), ("돌아가기 (종료 취소)", PendingChangesChoice.Cancel) }
+            : new[] { ("저장 후 계속", PendingChangesChoice.Save), ("변경 취소 후 계속", PendingChangesChoice.Discard), ("돌아가기 (작업 취소)", PendingChangesChoice.Cancel) };
+        foreach (var (label, value) in options)
         {
             var button = new Button { Content = label, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(12, 8, 12, 8) };
             if (value == PendingChangesChoice.Save) button.SetResourceReference(StyleProperty, "PrimaryButtonStyle");

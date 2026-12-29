@@ -1,4 +1,5 @@
 using System.Data;
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 
 namespace Dynamo;
@@ -151,17 +152,39 @@ public sealed partial class DiaryRepository(DatabaseManager database)
     // 저장 계획: UI 스레드에서 DataTable을 읽어 만든다. DB 쓰기 단계는 DataTable에 접근하지 않는다.
     sealed record RowSavePlan(List<FieldDefinition> Active, List<DataRow> Rows, List<(long? Id, bool Unchanged)> Meta, List<string[]> Values);
 
+    internal static void EnsureRowHasDate(int rowNumber, IReadOnlyList<FieldDefinition> activeFields, IReadOnlyList<string> values)
+    {
+        var dates = new List<(FieldDefinition Field, int Index)>();
+        for (int i = 0; i < activeFields.Count; i++)
+            if (activeFields[i].Kind == FieldKind.Date) dates.Add((activeFields[i], i));
+        if (dates.Count == 0)
+            throw new ArgumentException("날짜형 항목이 없어 저장할 수 없습니다. 항목 관리에서 날짜형 항목을 추가하거나 활성화한 뒤 날짜를 입력해 주세요.");
+        if (dates.Any(d => DateTime.TryParseExact(values[d.Index], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)))
+            return;
+        string names = string.Join(", ", dates.Select(d => d.Field.Name));
+        string guidance = dates.Count == 1
+            ? "날짜 정보가 입력되지 않아 저장할 수 없습니다. 날짜를 입력해 주세요."
+            : "날짜 정보가 입력되지 않아 저장할 수 없습니다. 날짜 항목 중 하나 이상에 날짜를 입력해 주세요.";
+        throw new ArgumentException($"{rowNumber}행: {names}: {guidance}");
+    }
+
     static RowSavePlan PlanRows(DataTable table, IReadOnlyList<FieldDefinition> fields)
     {
         var active = fields.Where(f => f.IsActive).ToList();
         var rows = table.Rows.Cast<DataRow>().Where(r => r.RowState != DataRowState.Deleted).ToList();
         // Validate the complete batch before changing persistent state.
-        var values = rows.Select((row, index) => active.Select(field =>
+        var values = rows.Select((row, index) =>
         {
-            if (row.RowState == DataRowState.Unchanged) return DiaryValue.Format(row[field.ColumnName]);
-            try { return DiaryValue.Normalize(field, row[field.ColumnName]); }
-            catch (ArgumentException error) { throw new ArgumentException($"{index + 1}행: {error.Message}"); }
-        }).ToArray()).ToList();
+            if (row.RowState == DataRowState.Unchanged)
+                return active.Select(field => DiaryValue.Format(row[field.ColumnName])).ToArray();
+            var normalized = active.Select(field =>
+            {
+                try { return DiaryValue.Normalize(field, row[field.ColumnName]); }
+                catch (ArgumentException error) { throw new ArgumentException($"{index + 1}행: {error.Message}"); }
+            }).ToArray();
+            EnsureRowHasDate(index + 1, active, normalized);
+            return normalized;
+        }).ToList();
         var meta = rows.Select(r => (r.IsNull("_id") ? (long?)null : (long)r["_id"], r.RowState == DataRowState.Unchanged)).ToList();
         return new(active, rows, meta, values);
     }
@@ -172,8 +195,11 @@ public sealed partial class DiaryRepository(DatabaseManager database)
         using var tx = c.BeginTransaction(); CheckRevision(c, tx, expectedRevision);
         var currentFields = ReadFields(c, tx).ToDictionary(f => f.Id);
         foreach (var field in active)
-            if (!currentFields.TryGetValue(field.Id, out var current) || current.Kind != field.Kind || current.Rule != field.Rule || current.IsRequired != field.IsRequired)
+            if (!currentFields.TryGetValue(field.Id, out var current) || !current.IsActive || current.Kind != field.Kind || current.Rule != field.Rule || current.IsRequired != field.IsRequired)
                 throw new InvalidOperationException("입력 항목 또는 검증 규칙이 변경되었습니다. 다시 조회해 주세요.");
+        for (int i = 0; i < meta.Count; i++)
+            if (meta[i].Id is null || !meta[i].Unchanged)
+                EnsureRowHasDate(i + 1, active, values[i]);
         var ids = new List<long>();
         foreach (long id in deletedIds) Run(c, tx, "DELETE FROM DiaryRecords WHERE Id=$id", ("$id", id));
         string now = DateTime.UtcNow.ToString("O");

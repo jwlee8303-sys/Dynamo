@@ -46,7 +46,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => DiaryEditor.Dispose();
         Closed += (_, _) => DiaryQuery.Dispose();
         Closed += (_, _) => EquipmentHistory.Dispose();
-        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave() || !Spreadsheet.ConfirmClose()) e.Cancel = true; };
+        Closing += (_, e) => { if (!DiaryQuery.ResolvePendingChanges("프로그램을 종료합니다.") || !DiaryEditor.ConfirmLeave("프로그램을 종료합니다.") || !EquipmentHistory.ConfirmLeave("프로그램을 종료합니다.") || !Spreadsheet.ConfirmClose()) e.Cancel = true; };
         if (initializeDatabase) Loaded += InitializeDatabase;
     }
     static void Add(Grid grid, UIElement item, int row, int col)
@@ -109,8 +109,8 @@ public partial class MainWindow : Window
         foreach (var (category, title) in Calculator.Names)
         {
             var grid = new Grid();
-            foreach (var width in new[] { new GridLength(1, GridUnitType.Star), new GridLength(115), new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(115) }) grid.ColumnDefinitions.Add(new() { Width = width });
-            for (int n = 0; n < 3; n++) grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            foreach (var width in new[] { new GridLength(1, GridUnitType.Star), new GridLength(115), new GridLength(30), new GridLength(1, GridUnitType.Star), new GridLength(115), GridLength.Auto }) grid.ColumnDefinitions.Add(new() { Width = width });
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
             var heading = new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("TextBrush"), VerticalAlignment = VerticalAlignment.Center };
             FrameworkElement header = heading;
             TextBox? diameter = null;
@@ -131,13 +131,28 @@ public partial class MainWindow : Window
                 panel.Children.Add(new TextBlock { Text = ")", VerticalAlignment = VerticalAlignment.Center });
                 header = panel;
             }
-            Add(grid, header, 0, 0); Grid.SetColumnSpan(header, 5);
-            int row = 1;
-            foreach (var pair in Calculator.Defaults[category])
+            var addButton = new Button { Content = "+", Width = 34, MinHeight = 32, Height = 32, Padding = new Thickness(0), FontSize = 16, VerticalAlignment = VerticalAlignment.Center, ToolTip = $"{title} 환산 행 추가" };
+            System.Windows.Automation.AutomationProperties.SetName(addButton, $"{title} 환산 행 추가");
+            var headerBar = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 14) };
+            DockPanel.SetDock(addButton, Dock.Right);
+            headerBar.Children.Add(addButton);
+            headerBar.Children.Add(header);
+            Grid.SetRow(headerBar, 0); Grid.SetColumn(headerBar, 0); Grid.SetColumnSpan(headerBar, 6);
+            grid.Children.Add(headerBar);
+
+            var rows = new List<List<UIElement>>();
+            var defaults = Calculator.Defaults[category];
+            int nextDefault = 0;
+            void AddRow(bool removable)
             {
-                var input = new TextBox { TextAlignment = TextAlignment.Right }; var output = new TextBox { IsReadOnly = true, Background = Brush("ResultBrush"), Foreground = Brush("ResultTextBrush"), FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Right };
+                var pair = defaults[nextDefault++ % defaults.Length];
+                int rowIndex = rows.Count + 1;
+                grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var input = new TextBox { TextAlignment = TextAlignment.Right };
+                var output = new TextBox { IsReadOnly = true, Background = Brush("ResultBrush"), Foreground = Brush("ResultTextBrush"), FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Right };
                 var source = new ComboBox { ItemsSource = options, SelectedItem = pair[0] };
                 var target = new ComboBox { ItemsSource = options, SelectedItem = pair[1] };
+                var arrow = new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center };
                 void Update()
                 {
                     output.Clear(); output.ToolTip = null;
@@ -153,11 +168,41 @@ public partial class MainWindow : Window
                     }
                     catch (ArgumentException error) { output.Text = "입력 확인"; output.ToolTip = error.Message; }
                 }
-                input.TextChanged += (_, _) => Update(); source.SelectionChanged += (_, _) => Update(); target.SelectionChanged += (_, _) => Update(); conversionUpdates.Add(Update);
-                if (diameter != null) diameter.TextChanged += (_, _) => Update();
-                if (diameterUnit != null) diameterUnit.SelectionChanged += (_, _) => Update();
-                Add(grid, input, row, 0); Add(grid, source, row, 1); Add(grid, new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center }, row, 2); Add(grid, output, row, 3); Add(grid, target, row++, 4);
+                Action updateAction = Update;
+                TextChangedEventHandler? diameterTextChanged = null;
+                SelectionChangedEventHandler? diameterUnitChanged = null;
+                input.TextChanged += (_, _) => Update();
+                source.SelectionChanged += (_, _) => Update();
+                target.SelectionChanged += (_, _) => Update();
+                conversionUpdates.Add(updateAction);
+                if (diameter != null) { diameterTextChanged = (_, _) => Update(); diameter.TextChanged += diameterTextChanged; }
+                if (diameterUnit != null) { diameterUnitChanged = (_, _) => Update(); diameterUnit.SelectionChanged += diameterUnitChanged; }
+                Add(grid, input, rowIndex, 0); Add(grid, source, rowIndex, 1); Add(grid, arrow, rowIndex, 2); Add(grid, output, rowIndex, 3); Add(grid, target, rowIndex, 4);
+                target.Margin = new Thickness(0, 0, 0, 14);
+                var rowElements = new List<UIElement> { input, source, arrow, output, target };
+                if (removable)
+                {
+                    var removeButton = new Button { Content = "−", Width = 34, MinHeight = 38, Padding = new Thickness(0), FontSize = 16, Margin = new Thickness(8, 0, 0, 14), ToolTip = $"{title} 환산 행 삭제" };
+                    System.Windows.Automation.AutomationProperties.SetName(removeButton, $"{title} 환산 행 삭제");
+                    Grid.SetRow(removeButton, rowIndex); Grid.SetColumn(removeButton, 5);
+                    grid.Children.Add(removeButton);
+                    rowElements.Add(removeButton);
+                    removeButton.Click += (_, _) =>
+                    {
+                        conversionUpdates.Remove(updateAction);
+                        if (diameter != null && diameterTextChanged != null) diameter.TextChanged -= diameterTextChanged;
+                        if (diameterUnit != null && diameterUnitChanged != null) diameterUnit.SelectionChanged -= diameterUnitChanged;
+                        foreach (var element in rowElements) grid.Children.Remove(element);
+                        rows.Remove(rowElements);
+                        grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
+                        for (int i = 0; i < rows.Count; i++)
+                            foreach (var element in rows[i]) Grid.SetRow(element, i + 1);
+                    };
+                }
+                rows.Add(rowElements);
             }
+            addButton.Click += (_, _) => AddRow(removable: true);
+            AddRow(removable: false);
             ConversionCards.Children.Add(new Border { Child = grid, Background = Brush("SurfaceBrush"), BorderBrush = Brush("LineBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16, 12, 16, 2), Margin = new Thickness(0, 0, 0, 12) });
         }
     }

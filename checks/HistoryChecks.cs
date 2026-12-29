@@ -98,6 +98,8 @@ static class HistoryChecks
             Assert(rejected, "Non-image or missing source is rejected");
             rejected = false; try { repo.Save(null, new(2026, 10, 14), "  ", []); } catch (ArgumentException) { rejected = true; }
             Assert(rejected, "Empty entry is rejected");
+            rejected = false; try { repo.Save(null, default, "날짜 없음", []); } catch (ArgumentException) { rejected = true; }
+            Assert(rejected, "Default empty date is rejected");
 
             // 삭제: 이력만 지우고 이미지 파일은 둔다.
             repo.Delete(third);
@@ -156,7 +158,7 @@ static class HistoryChecks
             var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "ui-settings.json")));
             db.ChangeFolder(Path.Combine(root, "ui-data"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
             var repo = new EquipmentHistoryRepository(db);
-            var view = new EquipmentHistoryView(); view.AttachDatabase(db); EntryUiWait.Wait(view.LoadingTask);
+            using var view = new EquipmentHistoryView(); view.AttachDatabase(db); EntryUiWait.Wait(view.LoadingTask);
             var content = (TextBox)view.FindName("ContentBox"); var date = (DatePicker)view.FindName("EntryDate");
             var list = (ListBox)view.FindName("HistoryList"); var imagesPanel = (ItemsControl)view.FindName("ImageList");
             var save = (Button)view.FindName("SaveButton"); var delete = (Button)view.FindName("DeleteButton");
@@ -164,6 +166,18 @@ static class HistoryChecks
             void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
             Assert(list.Items.Count == 0 && !delete.IsEnabled && !view.IsDirty, "New view starts with an empty list and clean editor");
+            content.Text = "날짜 없는 입력"; date.SelectedDate = null;
+            var readEditor = typeof(EquipmentHistoryView).GetMethod("ReadEditor", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            bool uiDateRejected = false;
+            try { readEditor.Invoke(view, null); } catch (TargetInvocationException ex) when (ex.InnerException is ArgumentException) { uiDateRejected = true; }
+            Assert(uiDateRejected && list.Items.Count == 0 && repo.Search(null, null).Count == 0, "UI save without date is blocked");
+            view.LeavePrompt = _ => PendingChangesChoice.Discard;
+            Assert(view.ConfirmLeave("프로그램을 종료합니다.") && !view.IsDirty && repo.Search(null, null).Count == 0, "History force-close discards blank-date draft");
+            content.Text = "빈 날짜"; date.SelectedDate = null;
+            view.LeavePrompt = _ => PendingChangesChoice.Save;
+            view.DiscardOnSaveFailurePrompt = _ => true;
+            Assert(view.ConfirmLeave("프로그램을 종료합니다.") && !view.IsDirty && repo.Search(null, null).Count == 0, "History force-close discards after save failure");
+            view.LeavePrompt = null; view.DiscardOnSaveFailurePrompt = null;
             content.Text = "화면에서 입력"; date.SelectedDate = new DateTime(2026, 11, 2);
             Assert(view.IsDirty, "Editing marks the view dirty");
             string src = MakePng(Path.Combine(root, "ui-src"), "현장.png", 77); string text = Path.Combine(root, "ui-src", "메모.txt"); File.WriteAllText(text, "x");

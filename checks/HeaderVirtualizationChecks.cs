@@ -52,6 +52,8 @@ static class HeaderVirtualizationChecks
         var previous = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         Window? window = null;
+        DiaryView? entry = null;
+        DiaryQueryView? query = null;
         try
         {
             var settings = new DatabaseSettings(Path.Combine(root, "settings.json"));
@@ -70,7 +72,7 @@ static class HeaderVirtualizationChecks
             }
             writer.Save();
 
-            var entry = new DiaryView(); var query = new DiaryQueryView();
+            entry = new DiaryView(); query = new DiaryQueryView();
             var tabs = new TabControl();
             tabs.Items.Add(new TabItem { Header = "작성", Content = entry }); tabs.Items.Add(new TabItem { Header = "조회", Content = query });
             window = new Window { Width = 800, Height = 600, Content = tabs }; window.Show();
@@ -97,6 +99,8 @@ static class HeaderVirtualizationChecks
         }
         finally
         {
+            entry?.Dispose();
+            query?.Dispose();
             window?.Close();
             SynchronizationContext.SetSynchronizationContext(previous);
             if (Path.GetDirectoryName(root) == Path.TrimEndingDirectorySeparator(Path.GetTempPath()) && Path.GetFileName(root).StartsWith("DynamoHeaderVirtualization-")) Directory.Delete(root, true);

@@ -14,7 +14,7 @@ public static class FieldEditors
             ValidatesOnExceptions = true, NotifyOnValidationError = true, Converter = converter };
         binding.ValidationRules.Add(new CellRule(field)); return binding;
     }
-    public static DataGridColumn CreateColumn(FieldDefinition field)
+    public static DataGridColumn CreateColumn(FieldDefinition field, IReadOnlyList<FieldDefinition>? activeDateFields = null)
     {
         DataGridColumn column;
         if (field.Rule.InputMode == FieldInputMode.Choice || field.Kind == FieldKind.Date)
@@ -46,29 +46,48 @@ public static class FieldEditors
         }
         column.SortMemberPath = field.ColumnName;
         // 문자열 머리글은 밑줄이 접근키로 바뀌고, 화면 요소 머리글은 열 가상화 중 사라질 수 있으므로 데이터+템플릿을 쓴다.
-        column.Header = new FieldHeader(field.Name, field.IsRequired);
+        bool requiredHeader = field.IsRequired || (field.Kind == FieldKind.Date && activeDateFields?.Count == 1);
+        column.Header = new FieldHeader(field.Name, requiredHeader);
         column.HeaderTemplate = (DataTemplate)Application.Current.FindResource("FieldHeaderTemplate");
         var style = new Style(typeof(DataGridCell), (Style)Application.Current.FindResource(typeof(DataGridCell)));
-        AddErrorPresentation(style, field); column.CellStyle = style; return column;
+        AddErrorPresentation(style, field, activeDateFields); column.CellStyle = style; return column;
     }
-    static MultiBinding ErrorBinding(FieldDefinition field, bool text)
+    static MultiBinding ErrorBinding(FieldDefinition field, bool text, IReadOnlyList<FieldDefinition>? activeDateFields)
     {
-        var binding = new MultiBinding { Converter = new ErrorConverter(field, text) };
-        binding.Bindings.Add(new Binding()); binding.Bindings.Add(new Binding("[" + field.ColumnName + "]")); return binding;
+        var binding = new MultiBinding { Converter = new ErrorConverter(field, text, activeDateFields) };
+        binding.Bindings.Add(new Binding()); binding.Bindings.Add(new Binding("[" + field.ColumnName + "]"));
+        if (field.Kind == FieldKind.Date && activeDateFields is not null)
+            foreach (var other in activeDateFields)
+                if (other.Id != field.Id) binding.Bindings.Add(new Binding("[" + other.ColumnName + "]"));
+        return binding;
     }
-    public static void AddErrorPresentation(Style style, FieldDefinition field)
+    public static void AddErrorPresentation(Style style, FieldDefinition field, IReadOnlyList<FieldDefinition>? activeDateFields = null)
     {
-        style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, ErrorBinding(field, true)));
-        var trigger = new DataTrigger { Binding = ErrorBinding(field, false), Value = true };
+        style.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, ErrorBinding(field, true, activeDateFields)));
+        var trigger = new DataTrigger { Binding = ErrorBinding(field, false, activeDateFields), Value = true };
         trigger.Setters.Add(new Setter(Control.BackgroundProperty, UiTheme.Brush("DangerSurfaceBrush")));
         trigger.Setters.Add(new Setter(Control.BorderBrushProperty, UiTheme.Brush("ErrorBrush")));
         style.Triggers.Add(trigger);
     }
-    sealed class ErrorConverter(FieldDefinition field, bool text) : IMultiValueConverter
+    sealed class ErrorConverter(FieldDefinition field, bool text, IReadOnlyList<FieldDefinition>? activeDateFields) : IMultiValueConverter
     {
         public object? Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
         {
-            var error = values[0] is DataRowView row ? FieldValidation.Error(field, row[field.ColumnName]) : null;
+            string? error = null;
+            if (values[0] is DataRowView row)
+            {
+                error = FieldValidation.Error(field, row[field.ColumnName]);
+                if (error is null && field.Kind == FieldKind.Date && activeDateFields is { Count: > 0 })
+                {
+                    bool hasValidDate = activeDateFields.Any(df =>
+                        row.Row.Table.Columns.Contains(df.ColumnName) &&
+                        DateTime.TryParseExact(DiaryValue.Format(row[df.ColumnName]), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+                    if (!hasValidDate)
+                        error = activeDateFields.Count == 1
+                            ? $"{field.Name}: 날짜 정보가 입력되지 않아 저장할 수 없습니다. 날짜를 입력해 주세요."
+                            : $"{field.Name}: 날짜 정보가 입력되지 않아 저장할 수 없습니다. 날짜 항목 중 하나 이상에 날짜를 입력해 주세요.";
+                }
+            }
             return text ? error : error is not null;
         }
         public object[] ConvertBack(object value, Type[] types, object parameter, CultureInfo culture) => throw new NotSupportedException();

@@ -22,6 +22,8 @@ public partial class DiaryView : UserControl, IDisposable
     public Task LoadingTask { get; private set; } = Task.CompletedTask;
     public bool IsLoading { get; private set; }
     public Func<int, int, bool>? DeleteConfirmation { get; set; }
+    public Func<string, PendingChangesChoice>? LeavePrompt { get; set; }
+    public Func<string, bool>? DiscardOnSaveFailurePrompt { get; set; }
     public DiaryViewModel? Model { get; private set; }
     public DiaryView()
     {
@@ -112,9 +114,10 @@ public partial class DiaryView : UserControl, IDisposable
         DiaryGrid.Columns.Clear();
         var idColumn = new DataGridTextColumn { Header = "ID", Binding = new Binding("[_id]"), SortMemberPath = "_id", IsReadOnly = true, Width = DataGridLength.Auto };
         UiTheme.StyleColumn(idColumn, FieldKind.Number); DiaryGrid.Columns.Add(idColumn);
+        var dateFields = Model!.PersistedDateFields;
         foreach (var field in Model!.ActiveFields)
         {
-            var column = FieldEditors.CreateColumn(field); // 이름과 필수(*) 표시는 FieldHeaderTemplate이 그린다.
+            var column = FieldEditors.CreateColumn(field, dateFields); // 이름과 필수(*) 표시는 FieldHeaderTemplate이 그린다.
             column.Width = DataGridLength.Auto; column.SortMemberPath = field.ColumnName;
             DiaryGrid.Columns.Add(column);
         }
@@ -134,16 +137,57 @@ public partial class DiaryView : UserControl, IDisposable
         if (Model is not null) Model.Status = "편집 중인 셀의 입력 오류를 먼저 수정해 주세요.";
         return false;
     }
-    public bool ConfirmLeave()
+    public bool ConfirmLeave(string? reason = null)
     {
         if (saving) return false; // 저장 중에는 화면 이동·경로 변경을 허용하지 않는다.
         if (IsLoading) return true;
-        if (!EnsureCommit()) return false;
-        if (Model?.IsDirty != true) return true;
-        var answer = MessageBox.Show(Window.GetWindow(this), "저장하지 않은 시험일지 변경 내용이 있습니다. 저장하시겠습니까?\n아니요: 변경 내용을 버리고 계속합니다.", "시험일지 변경 내용", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-        if (answer == MessageBoxResult.Cancel) return false;
-        if (answer == MessageBoxResult.No) return true;
-        try { Model.Save(); BuildColumns(); return true; } catch (Exception error) { ShowError(error); return false; }
+        bool committed = CommitEdits();
+        if (committed && Model?.IsDirty != true) return true;
+        bool closing = string.Equals(reason, "프로그램을 종료합니다.", StringComparison.Ordinal);
+        string promptReason = reason ?? "저장하지 않은 시험일지 변경 내용이 있습니다.";
+        var choice = LeavePrompt?.Invoke(promptReason) ?? PromptLeave(promptReason, closing, !committed);
+        if (choice == PendingChangesChoice.Cancel) return false;
+        if (choice == PendingChangesChoice.Discard) { DiscardGridChanges(); return true; }
+        if (!committed) return HandleLeaveSaveFailure("편집 중인 셀의 입력 오류가 있어 저장할 수 없습니다.", closing);
+        try { Model!.Save(); BuildColumns(); return true; }
+        catch (Exception error) { return HandleLeaveSaveFailure(error.Message, closing); }
+    }
+    void DiscardGridChanges()
+    {
+        DiaryGrid.CancelEdit(DataGridEditingUnit.Cell);
+        DiaryGrid.CancelEdit(DataGridEditingUnit.Row);
+        Model?.Discard();
+        DiaryGrid.Items.Refresh();
+    }
+    bool HandleLeaveSaveFailure(string errorMessage, bool closing)
+    {
+        if (Model is not null) Model.Status = errorMessage;
+        bool discard = DiscardOnSaveFailurePrompt?.Invoke(errorMessage) ??
+            MessageBox.Show(Window.GetWindow(this),
+                $"{errorMessage}\n\n저장하지 않고 미저장(빈) 변경 내용을 버린 채 {(closing ? "강제 종료" : "계속")}하시겠습니까?",
+                "시험일지 저장 실패", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        if (!discard) return false;
+        DiscardGridChanges();
+        return true;
+    }
+    PendingChangesChoice PromptLeave(string reason, bool closing, bool hasUncommittedError)
+    {
+        var choice = PendingChangesChoice.Cancel;
+        var dialog = new Window { Owner = Window.GetWindow(this), Title = "미저장 변경사항", Width = 500, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize };
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        string detail = hasUncommittedError ? "편집 중인 입력 오류가 있습니다. 어떻게 처리할까요?" : "저장하지 않은 변경 내용을 어떻게 처리할까요?";
+        panel.Children.Add(new TextBlock { Text = $"{reason}\n{detail}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 14) });
+        var options = closing
+            ? new[] { ("저장 후 종료", PendingChangesChoice.Save), ("저장하지 않고 강제 종료", PendingChangesChoice.Discard), ("돌아가기 (종료 취소)", PendingChangesChoice.Cancel) }
+            : new[] { ("저장 후 계속", PendingChangesChoice.Save), ("저장하지 않고 버리고 계속", PendingChangesChoice.Discard), ("돌아가기 (작업 취소)", PendingChangesChoice.Cancel) };
+        foreach (var (label, value) in options)
+        {
+            var button = new Button { Content = label, Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(12, 8, 12, 8) };
+            if (value == PendingChangesChoice.Save) button.SetResourceReference(StyleProperty, "PrimaryButtonStyle");
+            else if (value == PendingChangesChoice.Discard) button.SetResourceReference(StyleProperty, "DangerButtonStyle");
+            button.Click += (_, _) => { choice = value; dialog.DialogResult = true; }; panel.Children.Add(button);
+        }
+        dialog.Content = panel; dialog.ShowDialog(); return choice;
     }
     void ManageFields(object sender, RoutedEventArgs e)
     {

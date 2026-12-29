@@ -71,6 +71,8 @@ static class Checks
         if (Calculator.Format(1.005, 2) != "1.01" || Calculator.Format(-1.005, 2) != "-1.01") throw new Exception("Rounding");
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Dynamo;component/Themes/DynaMate.xaml", UriKind.Relative) });
+        try
+        {
         if (args.Length > 0 && args[0] == "--spreadsheet-checks") { SpreadsheetChecks.Run(); return; }
         if (args.Length > 0 && args[0] == "--query-search-checks") { QuerySearchChecks.Run(); return; }
         if (args.Length > 0 && args[0] == "--grid-sizing-checks") { GridSizingChecks.Run(); return; }
@@ -122,17 +124,38 @@ static class Checks
         foreach (var key in reference.Keys) { typeof(MainWindow).GetMethod("ToggleGuide", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, [key]); window.UpdateLayout(); }
         window.Close();
         Console.WriteLine($"PASS: {count} numeric checks, rounding, WPF creation, chained UI calculation, all formula guides.");
+        }
+        finally
+        {
+            foreach (Window open in app.Windows.Cast<Window>().ToArray())
+                try { open.Close(); } catch { }
+            try { EntryUiWait.Pump(); } catch { }
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            if (!dispatcher.HasShutdownStarted) dispatcher.InvokeShutdown();
+        }
     }
     static void CheckSpeedCard(MainWindow window)
     {
         var cards = (StackPanel)window.FindName("ConversionCards");
+        foreach (var card in cards.Children.OfType<Border>())
+        {
+            var cardGrid = (Grid)card.Child;
+            if (cardGrid.RowDefinitions.Count != 2) throw new Exception("Each conversion card must start with a single row");
+            if (cardGrid.Children.OfType<Button>().Any(b => Equals(b.Content, "−"))) throw new Exception("Initial row must not show remove button");
+        }
         var grid = (Grid)((Border)cards.Children[0]).Child;
-        var heading = grid.Children.OfType<StackPanel>().Single();
+        var headerBar = grid.Children.OfType<DockPanel>().Single();
+        var heading = headerBar.Children.OfType<StackPanel>().Single();
+        var addButton = headerBar.Children.OfType<Button>().Single();
         var diameter = heading.Children.OfType<TextBox>().Single();
         var unit = heading.Children.OfType<ComboBox>().Single();
         if (diameter.Text != "120" || (string)unit.SelectedItem != "in") throw new Exception("Default RPM diameter");
         T Field<T>(int row, int col) where T : FrameworkElement =>
             grid.Children.OfType<T>().Single(c => Grid.GetRow(c) == row && Grid.GetColumn(c) == col);
+        addButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (grid.RowDefinitions.Count != 3) throw new Exception("Add button should append a second row");
+        if ((string)Field<ComboBox>(2, 1).SelectedItem != "ft/s" || (string)Field<ComboBox>(2, 4).SelectedItem != "mph")
+            throw new Exception("Added speed row should cycle default unit pair");
         Field<ComboBox>(1, 1).SelectedItem = "RPM";
         Field<ComboBox>(2, 1).SelectedItem = "m/s";
         Field<ComboBox>(2, 4).SelectedItem = "RPM";
@@ -146,13 +169,41 @@ static class Checks
         if (forward.Text != defaultSpeed) throw new Exception("Equivalent diameter units");
         diameter.Text = "1";
         if (forward.Text != "3.14" || reverse.Text != "60.00") throw new Exception("Live RPM conversion");
+        var decimals = (NumericUpDown)window.FindName("ConversionDecimals");
+        int prevDecimals = decimals.Value;
+        decimals.Value = 3;
+        if (forward.Text != "3.142" || reverse.Text != "60.000") throw new Exception("Added row decimals update");
+        decimals.Value = prevDecimals;
         foreach (string invalid in new[] { "", "0", "-1", "NaN" })
         {
             diameter.Text = invalid;
             if (forward.Text != "입력 확인" || reverse.Text != "입력 확인") throw new Exception("Invalid RPM diameter");
         }
+        diameter.Text = "1";
         Field<ComboBox>(1, 1).SelectedItem = "km/h";
         Field<TextBox>(1, 0).Text = "36";
         if (forward.Text != "10.00") throw new Exception("Linear speed depends on diameter");
+        addButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (grid.RowDefinitions.Count != 4) throw new Exception("Add button should append a third row");
+        Field<TextBox>(3, 0).Text = "36";
+        Field<Button>(2, 5).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (grid.RowDefinitions.Count != 3 || Field<TextBox>(2, 3).Text != "10.00")
+            throw new Exception("Removing middle row should re-index remaining rows");
+        Field<Button>(2, 5).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (grid.RowDefinitions.Count != 2 || grid.Children.OfType<Button>().Any(b => Equals(b.Content, "−")))
+            throw new Exception("Removing added rows should restore initial single row");
+
+        var pressureGrid = (Grid)((Border)cards.Children[1]).Child;
+        var pressureAdd = pressureGrid.Children.OfType<DockPanel>().Single().Children.OfType<Button>().Single();
+        pressureAdd.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (pressureGrid.RowDefinitions.Count != 3) throw new Exception("Pressure card add row");
+        T PressureField<T>(int row, int col) where T : FrameworkElement =>
+            pressureGrid.Children.OfType<T>().Single(c => Grid.GetRow(c) == row && Grid.GetColumn(c) == col);
+        PressureField<ComboBox>(2, 1).SelectedItem = "MPa";
+        PressureField<ComboBox>(2, 4).SelectedItem = "psi";
+        PressureField<TextBox>(2, 0).Text = "1";
+        if (PressureField<TextBox>(2, 3).Text != "145.04") throw new Exception("Added pressure row conversion");
+        PressureField<Button>(2, 5).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (pressureGrid.RowDefinitions.Count != 2) throw new Exception("Pressure card remove row");
     }
 }

@@ -72,7 +72,7 @@ public partial class MainWindow
             }
             var mode = ExistingDatabaseOption.IsChecked == true ? DatabaseChangeMode.UseExisting
                 : EmptyDatabaseOption.IsChecked == true ? DatabaseChangeMode.CreateEmpty : DatabaseChangeMode.CopyCurrent;
-            if (!DiaryQuery.ResolvePendingChanges("DB 저장 경로를 변경합니다.") || !DiaryEditor.ConfirmLeave() || !EquipmentHistory.ConfirmLeave()) return;
+            if (!DiaryQuery.ResolvePendingChanges("DB 저장 경로를 변경합니다.") || !DiaryEditor.ConfirmLeave("DB 저장 경로를 변경합니다.") || !EquipmentHistory.ConfirmLeave("DB 저장 경로를 변경합니다.")) return;
             // 백업·무결성 검사 동안 창 전체 조작을 막는다. 다른 화면이 DB 잠금을 기다리며 UI를 멈추는 일을 방지한다.
             changingDatabase = true; MainTabs.IsEnabled = false;
             DatabaseSettingsStatus.Text = "DB 경로를 변경하는 중입니다. 완료될 때까지 기다려 주세요…";

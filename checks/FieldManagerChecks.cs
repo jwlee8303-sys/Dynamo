@@ -46,7 +46,8 @@ static class FieldManagerChecks
             ValidationSchema.Install(db); model.Reload();
             var choice = new FieldRule(FieldInputMode.Choice, AllowedValuesJson: "[\"20T\",\"40T\"]");
             model.SaveFields([new(-1, "장비", FieldKind.Text, 0, true, true, "20T") { Rule = choice },
-                new(-2, "값", FieldKind.Number, 1, true, false, "2") { Rule = new(NumberMin: 0, NumberMax: 10) }]);
+                new(-2, "값", FieldKind.Number, 1, true, false, "2") { Rule = new(NumberMin: 0, NumberMax: 10) },
+                new(-3, "일자", FieldKind.Date, 2, true, false, "2026-10-23")]);
             model.AddRow(); model.Save();
             string dataBefore = Dump(db); var original = model.Fields.ToArray();
             int prompts = 0; bool discard = false;
@@ -81,10 +82,10 @@ static class FieldManagerChecks
             rules.LoadRule(choice); Get<TextBox>(window, "defaultValue").Text = "40T";
             Click(apply);
             long newId = ((FieldDefinition)list.SelectedItem).Id;
-            Assert(fields.Count == 3 && newId < 0 && (string)apply.Content == "항목 수정", "Add stages one field and enters edit");
+            Assert(fields.Count == 4 && newId < 0 && (string)apply.Content == "항목 수정", "Add stages one field and enters edit");
             name.Text = "새 항목"; Click(apply);
-            Assert(fields.Count == 3 && ((FieldDefinition)list.SelectedItem).Id == newId, "Repeated button edits same staged ID");
-            Assert(repo.LoadDefinitions().Count == 2, "Apply does not write database");
+            Assert(fields.Count == 4 && ((FieldDefinition)list.SelectedItem).Id == newId, "Repeated button edits same staged ID");
+            Assert(repo.LoadDefinitions().Count == 3, "Apply does not write database");
             list.SelectedIndex = 0; name.Text = "장비명"; Click(apply);
             Assert(fields[0].Id == original[0].Id && fields[0].Rule == choice, "Edit preserves persisted ID and allowed values");
             name.Text = "미적용"; Click(window, "전체 저장");
@@ -94,7 +95,7 @@ static class FieldManagerChecks
             discard = false; window.Close();
             Assert(window.IsVisible, "Closing protects unsaved changes");
             discard = true; window.Close();
-            Assert(repo.LoadDefinitions().Count == 2 && Dump(db) == dataBefore, "Discard preserves database and records");
+            Assert(repo.LoadDefinitions().Count == 3 && Dump(db) == dataBefore, "Discard preserves database and records");
 
             var saveWindow = new FieldManagerWindow(model) { DiscardConfirmation = _ => true };
             Exception? callbackError = null;
@@ -115,8 +116,8 @@ static class FieldManagerChecks
             bool? result = saveWindow.ShowDialog(); if (callbackError is not null) throw callbackError;
             Assert(result == true, "Whole save completes dialog");
             var restarted = new DiaryViewModel(new DiaryRepository(db)); restarted.Reload();
-            Assert(restarted.Fields.Count == 3 && restarted.Fields[0].Id == original[0].Id && restarted.Fields[0].Name == "장비명", "Save and reload preserve original ID");
-            Assert(restarted.Fields[0].Rule == choice && restarted.Fields[2].Rule == choice && restarted.Fields[2].Id > 0 && restarted.Fields[2].DefaultValue == "40T", "New ID and rule settings persist");
+            Assert(restarted.Fields.Count == 4 && restarted.Fields[0].Id == original[0].Id && restarted.Fields[0].Name == "장비명", "Save and reload preserve original ID");
+            Assert(restarted.Fields[0].Rule == choice && restarted.Fields[3].Rule == choice && restarted.Fields[3].Id > 0 && restarted.Fields[3].DefaultValue == "40T", "New ID and rule settings persist");
             Assert(Dump(db, original.Max(f => f.Id)) == dataBefore, "Field manager save preserves records, original values and history");
             Console.WriteLine($"PASS: {count} field manager mode, draft protection, staged apply and persistence assertions.");
         }

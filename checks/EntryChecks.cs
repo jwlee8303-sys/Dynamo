@@ -83,6 +83,7 @@ static class EntryChecks
             Assert(repo.LoadLegacyRecords().Rows[0]["Memo"].ToString() == "원본 유지", "Legacy TestRecords data remains intact");
             SmallDatabaseChecks(root);
             HiddenFieldChecks(root);
+            RequiredDateSaveChecks(root);
             AsyncSaveAndFolderChecks(root);
             DefaultFolderChecks();
             UiChecks(db, fields, root);
@@ -160,13 +161,165 @@ static class EntryChecks
         else if (File.Exists(Path.Combine(DatabaseSettings.LegacyFolder, "TestDiary.db"))) Assert(folder == DatabaseSettings.LegacyFolder, "Existing legacy DB is reconnected instead of creating an empty DB");
     }
 
+    // 날짜 정보가 누락된 행은 필수 설정·세션 숨김 여부와 무관하게 저장할 수 없어야 한다.
+    static void RequiredDateSaveChecks(string root)
+    {
+        var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "reqdate-settings.json")));
+        db.ChangeFolder(Path.Combine(root, "reqdate"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var repo = new DiaryRepository(db); var writer = new DiaryViewModel(repo); writer.Reload();
+        writer.SaveFields([new(-1, "날짜", FieldKind.Date, 0, true, false, ""), new(-2, "내용", FieldKind.Text, 1, true, false, "메모")]);
+        var dateField = writer.Fields[0]; var textField = writer.Fields[1];
+
+        // 1. 단일 비필수 날짜 항목: 빈 날짜 신규 행 Save / SaveAsync 차단
+        var draft = writer.AddRow(); draft[textField.ColumnName] = "빈 날짜";
+        Fails(writer.Save, "Blank date row must be blocked on Save");
+        bool asyncRejected = false;
+        try { EntryUiWait.Wait(writer.SaveAsync()); } catch (ArgumentException) { asyncRejected = true; }
+        Assert(asyncRejected, "Blank date row must be blocked on SaveAsync");
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 0, "Blocked save leaves DB empty");
+
+        // 날짜 입력 후 저장 성공
+        draft[dateField.ColumnName] = "2026-10-15";
+        writer.Save();
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 1, "Valid date row saves");
+
+        // 기존 행의 날짜를 비운 뒤 저장 차단
+        writer.ClearCells([(writer.Table.Rows[0], dateField)]);
+        Fails(writer.Save, "Clearing date on existing row must be blocked");
+        Assert(Convert.ToString(Sql(db, $"SELECT Value FROM FieldValues WHERE RecordId=1 AND FieldId={dateField.Id}")) == "2026-10-15", "Blocked edit preserves stored date");
+
+        // 다중 행 붙여넣기 중 일부 날짜가 비어 있으면 전체 원자적 차단
+        writer.Reload();
+        writer.Paste("2026-10-16\t정상\r\n\t누락", [], 0, true);
+        Fails(writer.Save, "Paste batch with blank date must fail atomically");
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 1, "Atomic paste failure preserves DB count");
+
+        // 세션 숨김으로 날짜 항목을 숨긴 상태에서도 저장 차단 + 숨긴 항목 힌트 포함
+        var session = new DiaryViewModel(repo, sessionVisibilityOnly: true); session.Reload();
+        session.SaveFields(session.Fields.Select(f => f.Id == dateField.Id ? f with { IsActive = false } : f).ToList());
+        var hiddenDraft = session.AddRow(); hiddenDraft[textField.ColumnName] = "숨김 상태";
+        bool hiddenRejected = false; string hiddenMessage = "";
+        try { session.Save(); } catch (ArgumentException error) { hiddenRejected = true; hiddenMessage = error.Message; }
+        Assert(hiddenRejected && hiddenMessage.Contains("숨긴 항목"), "Hidden date field blocks save with hint");
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 1, "Hidden date rejection writes nothing");
+
+        // 레거시 날짜 누락 행이 DB에 이미 있을 때: 수정하지 않으면 다른 정상 행 추가·삭제 허용, 수정 시 날짜 필수
+        Sql(db, $"INSERT INTO DiaryRecords(Id,CreatedUtc,ModifiedUtc) VALUES(2,'2026-10-01T00:00:00Z','2026-10-01T00:00:00Z'); INSERT INTO FieldValues(RecordId,FieldId,Value) VALUES(2,{dateField.Id},''),(2,{textField.Id},'레거시');");
+        writer.Reload();
+        var normal = writer.AddRow(); normal[dateField.ColumnName] = "2026-10-17"; normal[textField.ColumnName] = "정상 추가";
+        writer.Save();
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 3, "Unchanged legacy blank-date row does not block adding valid row");
+        writer.DeleteRows([writer.Table.Rows.Cast<DataRow>().Single(r => (long)r["_id"] == 3)]);
+        writer.Save();
+        Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == 2, "Unchanged legacy blank-date row does not block deletion");
+        var legacyRow = writer.Table.Rows.Cast<DataRow>().Single(r => (long)r["_id"] == 2);
+        legacyRow[textField.ColumnName] = "레거시 수정";
+        Fails(writer.Save, "Modifying legacy blank-date row without adding date must fail");
+        legacyRow[dateField.ColumnName] = "2026-10-18";
+        writer.Save();
+        Assert(Convert.ToString(Sql(db, $"SELECT Value FROM FieldValues WHERE RecordId=2 AND FieldId={dateField.Id}")) == "2026-10-18", "Supplying date allows saving legacy row");
+
+        // WPF UI 검증: 비필수 단일 날짜 항목도 머리글 '*' 표시, 빈 날짜 셀 빨간 경고 및 툴팁
+        Sql(db, $"INSERT INTO DiaryRecords(Id,CreatedUtc,ModifiedUtc) VALUES(3,'2026-10-01T00:00:00Z','2026-10-01T00:00:00Z'); INSERT INTO FieldValues(RecordId,FieldId,Value) VALUES(3,{dateField.Id},''),(3,{textField.Id},'경고표시');");
+        using (var view = new DiaryView())
+        {
+            var window = new Window { Content = view, Width = 800, Height = 500, ShowInTaskbar = false };
+            try
+            {
+                view.AttachDatabase(db); window.Show(); EntryUiWait.Wait(view.LoadingTask); window.UpdateLayout();
+                var grid = (DataGrid)view.FindName("DiaryGrid");
+                var dateColumn = grid.Columns.Single(c => c.SortMemberPath == dateField.ColumnName);
+                Assert(((FieldHeader)dateColumn.Header).RequiredVisibility == Visibility.Visible, "Single active date field header displays required marker");
+                var blankItem = grid.Items.OfType<DataRowView>().Single(r => (long)r["_id"] == 3);
+                grid.ScrollIntoView(blankItem, dateColumn); window.UpdateLayout();
+                var content = dateColumn.GetCellContent(blankItem);
+                DataGridCell? cell = null;
+                for (DependencyObject? cur = content; cur is not null; cur = VisualTreeHelper.GetParent(cur))
+                    if (cur is DataGridCell found) { cell = found; break; }
+                Assert(cell is not null && cell.ToolTip is string tip && tip.Contains("날짜") && cell.Background is SolidColorBrush brush && brush.Color == UiTheme.Brush("DangerSurfaceBrush").Color,
+                    "Blank date cell shows warning background and tooltip even when IsRequired is false");
+
+                // 강제 종료(폐기) 검증: 빈 날짜 신규 행 추가 후 Discard -> 미저장 폐기 및 종료 허용
+                long dbCountBefore = Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords"));
+                view.Model!.AddRow();
+                view.LeavePrompt = _ => PendingChangesChoice.Discard;
+                Assert(view.ConfirmLeave("프로그램을 종료합니다.") && !view.Model.IsDirty, "Force-close discards blank-date draft row");
+                Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == dbCountBefore, "Force-close writes nothing to DB");
+
+                // 저장 선택 후 날짜 누락으로 저장 실패 시: 아니요 -> 종료 유지, 예 -> 폐기 후 강제 종료
+                view.Model.AddRow();
+                view.LeavePrompt = _ => PendingChangesChoice.Save;
+                string failureMsg = "";
+                view.DiscardOnSaveFailurePrompt = msg => { failureMsg = msg; return false; };
+                Assert(!view.ConfirmLeave("프로그램을 종료합니다.") && failureMsg.Contains("날짜") && view.Model.IsDirty, "Declining discard on save failure keeps window open");
+                view.DiscardOnSaveFailurePrompt = _ => true;
+                Assert(view.ConfirmLeave("프로그램을 종료합니다.") && !view.Model.IsDirty, "Accepting discard on save failure allows force-close");
+                Assert(Convert.ToInt64(Sql(db, "SELECT count(*) FROM DiaryRecords")) == dbCountBefore, "Force-close after save failure writes nothing to DB");
+            }
+            finally { window.Close(); }
+        }
+
+        // 미커밋 숫자 입력 오류 상태에서도 강제 종료가 가능해야 한다.
+        var errDb = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "errclose-settings.json")));
+        errDb.ChangeFolder(Path.Combine(root, "errclose"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var errWriter = new DiaryViewModel(new DiaryRepository(errDb)); errWriter.Reload();
+        errWriter.SaveFields([new(-1, "날짜", FieldKind.Date, 0, true, false, "2026-10-01"), new(-2, "측정값", FieldKind.Number, 1, true, false, "1")]);
+        errWriter.AddRow(); errWriter.Save();
+        using (var errView = new DiaryView())
+        {
+            var errWindow = new Window { Content = errView, Width = 800, Height = 500, ShowInTaskbar = false };
+            try
+            {
+                errView.AttachDatabase(errDb); errWindow.Show(); EntryUiWait.Wait(errView.LoadingTask); errWindow.UpdateLayout();
+                var grid = (DataGrid)errView.FindName("DiaryGrid");
+                var numCol = grid.Columns[2];
+                grid.CurrentCell = new DataGridCellInfo(grid.Items[0], numCol); grid.Focus();
+                Assert(grid.BeginEdit(), "Begin numeric edit for force-close check"); errWindow.UpdateLayout();
+                var editor = (TextBox)numCol.GetCellContent(grid.Items[0]); editor.Text = "bad-number";
+                errView.LeavePrompt = _ => PendingChangesChoice.Discard;
+                Assert(errView.ConfirmLeave("프로그램을 종료합니다.") && !errView.Model!.IsDirty, "Uncommitted invalid numeric edit still allows force-close");
+            }
+            finally { errWindow.Close(); }
+        }
+
+        // 2. 다중 비필수 날짜 항목: 둘 다 비면 차단, 하나만 입력해도 허용
+        var multiDb = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "multidate-settings.json")));
+        multiDb.ChangeFolder(Path.Combine(root, "multidate"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+        var multiWriter = new DiaryViewModel(new DiaryRepository(multiDb)); multiWriter.Reload();
+        multiWriter.SaveFields([new(-1, "시험일", FieldKind.Date, 0, true, false, ""), new(-2, "검토일", FieldKind.Date, 1, true, false, ""), new(-3, "내용", FieldKind.Text, 2, true, false, "")]);
+        var mf = multiWriter.Fields;
+        var mrow = multiWriter.AddRow(); mrow[mf[2].ColumnName] = "모두 빈 날짜";
+        Fails(multiWriter.Save, "All-blank multiple date fields must fail");
+        mrow[mf[0].ColumnName] = "2026-10-20";
+        multiWriter.Save();
+        Assert(Convert.ToInt64(Sql(multiDb, "SELECT count(*) FROM DiaryRecords")) == 1, "One populated date among multiple date fields saves");
+
+        // 3. 활성 날짜형 항목이 0개인 경우: 신규/수정 차단, 기존 행 삭제만 허용
+        multiWriter.SaveFields(multiWriter.Fields.Select(f => f.Kind == FieldKind.Date ? f with { IsActive = false } : f).ToList());
+        multiWriter.AddRow();
+        Fails(multiWriter.Save, "Adding row with zero active date fields must fail");
+        multiWriter.Reload();
+        multiWriter.Table.Rows[0][mf[2].ColumnName] = "수정";
+        Fails(multiWriter.Save, "Editing row with zero active date fields must fail");
+        multiWriter.Reload();
+        multiWriter.DeleteRows([multiWriter.Table.Rows[0]]);
+        multiWriter.Save();
+        Assert(Convert.ToInt64(Sql(multiDb, "SELECT count(*) FROM DiaryRecords")) == 0, "Delete-only save succeeds even with zero active date fields");
+    }
+
     static void SmallDatabaseChecks(string root)
     {
         var db = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "small-settings.json")));
         db.ChangeFolder(Path.Combine(root, "small"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
         var repo = new DiaryRepository(db); var writer = new DiaryViewModel(repo); writer.Reload();
         writer.SaveFields([new(-1, "日付", FieldKind.Date, 0, true, false, ""), new(-2, "文字", FieldKind.Text, 1, true, false, "")]);
-        writer.Paste("\t空欄\r\n2026-10-10\t新規\r\n2026-10-01\t過去", [], 0, true); writer.Save();
+        writer.Paste("\t空欄\r\n2026-10-10\t新規\r\n2026-10-01\t過去", [], 0, true);
+        Fails(writer.Save, "Blank date row must be rejected on save");
+        // Seed one legacy blank-date row directly via SQL to verify LoadEntry ordering.
+        var sf = writer.Fields;
+        Sql(db, $"INSERT INTO DiaryRecords(Id,CreatedUtc,ModifiedUtc) VALUES(1,'2026-10-01T00:00:00Z','2026-10-01T00:00:00Z'); INSERT INTO FieldValues(RecordId,FieldId,Value) VALUES(1,{sf[0].Id},''),(1,{sf[1].Id},'空欄');");
+        writer.Reload();
+        writer.Paste("2026-10-10\t新規\r\n2026-10-01\t過去", [], 0, true); writer.Save();
         Assert(Ids(repo.LoadEntry(new()).Snapshot.Table).SequenceEqual(new long[] { 1, 3, 2 }), "Fewer than five rows show blank dates first and newest last");
         var noDate = new DiaryViewModel(repo); noDate.Reload();
         // Invalid metadata is excluded, not resurrected or rewritten by the authoring reader.

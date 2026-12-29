@@ -111,6 +111,20 @@ static class QueryChecks
             Assert(repo.Query(date.Id, start, end).Table.Rows.Count == 3, "Editing the query date refreshes range membership");
             var outside = repo.Query(date.Id, new(2026, 11, 2), new(2026, 11, 2)); outside.Table.Rows[0][date.ColumnName] = "2026-10-01"; repo.SaveQueryChanges(outside, settings);
             ExportChecks(root, repo.Query(date.Id, start, end), fields, db);
+            // Non-required single date field still cannot be cleared via query edit save.
+            var optDb = new DatabaseManager(new DatabaseSettings(Path.Combine(root, "optdate-settings.json")));
+            optDb.ChangeFolder(Path.Combine(root, "optdate"), DatabaseChangeMode.CreateEmpty, _ => true, _ => true);
+            var optSettings = new DatabaseSettings(Path.Combine(root, "optdate-settings.json"));
+            var optRepo = new DiaryRepository(optDb); var optWriter = new DiaryViewModel(optRepo); optWriter.Reload();
+            optWriter.SaveFields([new(-1, "시험일", FieldKind.Date, 0, true, false, ""), new(-2, "비고", FieldKind.Text, 1, true, false, "")]);
+            var optDate = optWriter.Fields[0];
+            optWriter.Paste("2026-10-10\t메모", [], 0, true); optWriter.Save();
+            optSettings.SetAllowQueryEditing(true);
+            var optQuery = optRepo.Query(optDate.Id, new(2026, 10, 1), new(2026, 10, 31));
+            optQuery.Table.Rows[0][optDate.ColumnName] = "";
+            Fails(() => optRepo.SaveQueryChanges(optQuery, optSettings), "Clearing non-required single date in query edit must fail");
+            Assert(Convert.ToString(Sql(optDb, $"SELECT Value FROM FieldValues WHERE RecordId=1 AND FieldId={optDate.Id}")) == "2026-10-10", "Blocked query date clear preserves DB value");
+            Assert(Convert.ToInt64(Sql(optDb, "SELECT count(*) FROM RecordChangeHistory")) == 0, "Blocked query date clear writes no history");
             UiChecks(db, settings, date, text, number, start, end);
             settings.SetAllowQueryEditing(true); settings.SaveHiddenQueryFields(path, [3]);
             var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -212,6 +226,13 @@ static class QueryChecks
             view.TrySetEditingAllowed(true); view.Model.Result.Table.Rows[0][text.ColumnName] = "Discard on tab"; view.PendingChangesPrompt = (_, _) => PendingChangesChoice.Discard;
             tabs.SelectedIndex = 0; Assert(tabs.SelectedIndex == 0 && !view.Model.IsDirty, "Discard on tab navigation");
             tabs.SelectedItem = queryTab; view.ExecuteQuery(date.Id, start, end);
+            view.Model.Result!.Table.Rows[0][text.ColumnName] = "";
+            view.PendingChangesPrompt = (_, _) => PendingChangesChoice.Save;
+            view.DiscardOnSaveFailurePrompt = _ => true;
+            Assert(view.ResolvePendingChanges("프로그램을 종료합니다.") && !view.Model.IsDirty, "Query force-close discards after validation failure");
+            view.DiscardOnSaveFailurePrompt = null;
+            view.ExecuteQuery(date.Id, start, end);
+            Assert(view.Model.Result!.Table.Rows[0][text.ColumnName].ToString() == "Save on OFF", "Force-closed query keeps original DB value");
             ((DatePicker)view.FindName("StartDate")).SelectedDate = start; ((DatePicker)view.FindName("EndDate")).SelectedDate = end;
             view.ExecuteQuery(date.Id, start, end);
             if (DiaryChecks.PreviewDirectory is not null)

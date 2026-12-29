@@ -67,6 +67,7 @@ public sealed class DiaryViewModel : INotifyPropertyChanged
 
     // 저장 대상 항목. 화면에서만 숨긴 항목(세션 숨김)도 DB에서 활성이면 저장·검증 대상에 포함한다.
     IEnumerable<FieldDefinition> PersistedActiveFields => SessionVisibilityOnly ? storedFields.Where(f => f.IsActive) : ActiveFields;
+    public List<FieldDefinition> PersistedDateFields => PersistedActiveFields.Where(f => f.Kind == FieldKind.Date).ToList();
     IReadOnlyList<FieldDefinition> SaveTargetFields => SessionVisibilityOnly ? storedFields : Fields;
 
     DataRow NewDraft()
@@ -102,6 +103,13 @@ public sealed class DiaryViewModel : INotifyPropertyChanged
     {
         foreach (var (row, field) in cells) row[field.ColumnName] = field.Kind == FieldKind.Checkbox ? DBNull.Value : "";
         Notify(nameof(IsDirty));
+    }
+    public void Discard()
+    {
+        deletedIds.Clear();
+        Table.RejectChanges();
+        Notify(nameof(IsDirty));
+        Status = "저장하지 않은 변경 내용을 취소했습니다.";
     }
     public void Save()
     {
